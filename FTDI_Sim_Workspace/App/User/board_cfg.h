@@ -181,14 +181,14 @@
  * 7. CMSIS-DAP SWD 硬件 SPI2 加速预留引脚与流水线配置 (与 SPI1 JTAG / USART2 零冲突)
  *    - SWCLK  : PB13 (SPI2_SCK)
  *    - 双线硬件 SPI2 模式 (SWD_SPI_DUAL_WIRE=1):
- *        SWDIO_OUT = PB15 (SPI2_MOSI) --[330R~470R]--> Target SWDIO
- *        SWDIO_IN  = PB14 (SPI2_MISO) ---------------> Target SWDIO
+ *        SWDIO_OUT = PB15 (SPI2_MOSI) --[串联限流电阻]--> Target SWDIO
+ *        SWDIO_IN  = PB14 (SPI2_MISO) ------------------> Target SWDIO
  *    - 单线 Bit-Bang 模式 (SWD_SPI_DUAL_WIRE=0, 无需串联电阻):
  *        SWDIO     = PB14 (单线双向)
  *    - nRST   : PB12 (开漏复位输出)
  * ============================================================================ */
 #ifndef SWD_SPI_DUAL_WIRE
-#define SWD_SPI_DUAL_WIRE      0 /* 0=单线 PB14 Bit-Bang, 1=双线 PB15(MOSI)+330R~470R+PB14(MISO) */
+#define SWD_SPI_DUAL_WIRE      0 /* 0=单线 PB14 Bit-Bang, 1=双线 PB15(MOSI)串阻 + PB14(MISO)直连 */
 #endif
 
 /* CMSIS-DAP v2 USB HS 多包流水线深度 (必须为 2 的幂, 1..16; 默认 8 -> 8KB RX/TX 环形队列) */
@@ -209,7 +209,7 @@
 #define SWD_CLK_PIN            GPIO_Pin_13
 #if SWD_SPI_DUAL_WIRE
 #define SWD_DIO_PORT           GPIOB
-#define SWD_DIO_PIN            GPIO_Pin_15 /* SPI2_MOSI (经 470R 串阻接 SWDIO) */
+#define SWD_DIO_PIN            GPIO_Pin_15 /* SPI2_MOSI (经串联限流电阻接 SWDIO) */
 #define SWD_DIO_IN_PORT        GPIOB
 #define SWD_DIO_IN_PIN         GPIO_Pin_14 /* SPI2_MISO (直连 SWDIO 采样) */
 #else
