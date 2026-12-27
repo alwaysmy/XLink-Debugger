@@ -335,12 +335,55 @@ static void dwc2_ep0_start_read_setup(uint8_t busid, uint8_t *psetup)
     }
 }
 
+static inline uint8_t dwc2_gd32_fifo_lock_in(uint8_t busid)
+{
+    if (!dwc2_is_gd32_no_hwcfg(busid)) {
+        return 0U;
+    }
+    /* GD32F350 USBFS uses a 1.25 KB single-port FIFO SRAM: if the USB SIE reads
+     * TX1/TX2 for an IN token while the CPU accesses GRXSTSP/RXALL or another TX FIFO,
+     * the single-port SRAM collides and corrupts a 32-bit word. Assert SGINAK
+     * and wait for GINAKEFF so any in-flight IN packet finishes before CPU FIFO I/O. */
+    if ((USB_OTG_INEP(1U)->DIEPCTL & USB_OTG_DIEPCTL_EPENA) == 0U &&
+        (USB_OTG_INEP(2U)->DIEPCTL & USB_OTG_DIEPCTL_EPENA) == 0U &&
+        (USB_OTG_INEP(3U)->DIEPCTL & USB_OTG_DIEPCTL_EPENA) == 0U &&
+        (USB_OTG_INEP(0U)->DIEPCTL & USB_OTG_DIEPCTL_EPENA) == 0U) {
+        return 0U;
+    }
+    if ((USB_OTG_GLB->GINTSTS & USB_OTG_GINTSTS_GINAKEFF) != 0U) {
+        return 0U;
+    }
+    USB_OTG_DEV->DCTL |= USB_OTG_DCTL_SGINAK;
+    for (volatile uint32_t t = 0U; t < 1000U; t++) {
+        if ((USB_OTG_GLB->GINTSTS & USB_OTG_GINTSTS_GINAKEFF) != 0U) {
+            return 1U;
+        }
+        if ((t & 0x0FU) == 0x0FU) {
+            USB_OTG_DEV->DCTL |= USB_OTG_DCTL_SGINAK;
+        }
+    }
+    return 1U;
+}
+
+static inline void dwc2_gd32_fifo_unlock_in(uint8_t busid, uint8_t locked)
+{
+    if (locked) {
+        USB_OTG_DEV->DCTL |= USB_OTG_DCTL_CGINAK;
+        for (volatile uint32_t t = 0U; t < 64U; t++) {
+            if ((USB_OTG_GLB->GINTSTS & USB_OTG_GINTSTS_GINAKEFF) == 0U) {
+                break;
+            }
+        }
+    }
+}
+
 void dwc2_ep_write(uint8_t busid, uint8_t ep_idx, uint8_t *src, uint16_t len)
 {
     uint32_t *p32;
     uint8_t *p8;
     uint32_t val;
     uint8_t remain;
+    uint8_t in_locked = dwc2_gd32_fifo_lock_in(busid);
 
     p32 = (uint32_t *)src;
     for (uint32_t i = 0U; i < (len / 4); i++) {
@@ -363,6 +406,7 @@ void dwc2_ep_write(uint8_t busid, uint8_t ep_idx, uint8_t *src, uint16_t len)
 
         USB_OTG_FIFO((uint32_t)ep_idx) = val;
     }
+    dwc2_gd32_fifo_unlock_in(busid, in_locked);
 }
 
 void dwc2_ep_read(uint8_t busid, uint8_t *dest, uint16_t len)
@@ -371,6 +415,7 @@ void dwc2_ep_read(uint8_t busid, uint8_t *dest, uint16_t len)
     uint8_t *p8;
     uint32_t val;
     uint8_t remain;
+    uint8_t in_locked = dwc2_gd32_fifo_lock_in(busid);
 
     p32 = (uint32_t *)dest;
     for (uint32_t i = 0U; i < (len / 4); i++) {
@@ -393,6 +438,7 @@ void dwc2_ep_read(uint8_t busid, uint8_t *dest, uint16_t len)
             *p8++ = (uint8_t)((val >> 16) & 0xFFU);
         }
     }
+    dwc2_gd32_fifo_unlock_in(busid, in_locked);
 }
 
 static void dwc2_tx_fifo_empty_procecss(uint8_t busid, uint8_t ep_idx)
@@ -1370,6 +1416,7 @@ void USBD_IRQHandler(uint8_t busid)
         if (!g_dwc2_udc[busid].user_params.device_dma_enable) {
             /* Handle RxQLevel Interrupt */
             if (gint_status & USB_OTG_GINTSTS_RXFLVL) {
+                uint8_t rx_in_locked = dwc2_gd32_fifo_lock_in(busid);
                 USB_MASK_INTERRUPT(USB_OTG_GLB, USB_OTG_GINTSTS_RXFLVL);
 
                 temp = USB_OTG_GLB->GRXSTSP;
@@ -1406,6 +1453,7 @@ void USBD_IRQHandler(uint8_t busid)
                     /* ... */
                 }
                 USB_UNMASK_INTERRUPT(USB_OTG_GLB, USB_OTG_GINTSTS_RXFLVL);
+                dwc2_gd32_fifo_unlock_in(busid, rx_in_locked);
             }
         }
 

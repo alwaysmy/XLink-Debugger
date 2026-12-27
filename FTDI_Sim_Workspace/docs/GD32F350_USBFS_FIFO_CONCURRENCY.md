@@ -102,3 +102,36 @@ python tests/run_full_regression.py --sn 71CCCBA --dap-uid GD71CCCBW --stress-kb
 2. **排查竞争假设**：关闭 OUT 双缓冲虽然能消除 T06 报错，但同时改变了 USB OUT 中断节奏与前后台槽位切换。建议在定论为硅片级单口 FIFO 冲突前，同步排查：
    - `GD32F350_FT2232H_DAP/gd32_bsp/dwc2/usb_dc_dwc2.c` 中 `RXFLVL` 读 FIFO 与 `TXFE`/主循环写 FIFO 的并发/中断重入；
    - `common/usbd_ftdi/usbd_ftdi.c` 中 `g_usb_session_gen`（`USBD_EVENT_SUSPEND`/`RESUME` 自增但未清槽）与 `USBD_EVENT_CLR_HALT`（双槽满时清空非消费槽）是否被意外触发。
+
+---
+
+## 8. 根因定案、修复与实测验收（2026-12-27 已闭环）
+
+### 8.1 硅片级根因实证
+1. **数据字单口 SRAM 冲突（`T08` 12–19 bit 错码 / `T06` 4 B 错位）**：
+   - 在基线固件上连续抓取 5 次 `T08` 失败样本，**5/5 均为精确连续 4 字节（1 个 32-bit FIFO word）被改写**；加上 22 B MPSSE 命令头后，错位偏移位于 USB OUT（`EP2 OUT` / `RXALL`）的 `732 / 924 / 508 / 908 / 572`，**全部精确 4 字节对齐（`% 4 == 0`）**，而被篡改的 4 字节内容来自并发的 `TX2`（DAP SWD Flash 读回数据）。
+   - 机理：GD32F350 USBFS 的 1.25 KB FIFO 为**单口 SRAM**。当 CPU 通过 `USB_OTG_FIFO` 读 `RXALL` 或写 TX FIFO 时，若 USB SIE 同时为 IN token 读取 `TX1`/`TX2`，单口 SRAM 发生读写冲突，导致当次 32-bit word 损坏。`0x19` 纯写不出错是因为 `EP1/EP2 IN` 此时 `EPENA=0`，不存在 SIE 读 TX FIFO。
+2. **状态字 `GRXSTSP` 冲突（30 s 重压下 `Short read: expected 1025B, got 965B`）**：
+   - 仅保护 `dwc2_ep_read()` / `dwc2_ep_write()` 后，30 s 并发压测下 `g_out_discard_bytes` 仍出现 `0x2E4`（740 B），证实 `USBD_IRQHandler` 读取 `USB_OTG_GLB->GRXSTSP`（同样位于 RxFIFO 单口 SRAM）也会与 SIE 读 TX FIFO 冲突，导致 `BCNT`/`EPNUM` 被破坏而丢包。
+3. **`CGINAK` → `SGINAK` 跨时钟域（120 MHz AHB / 48 MHz PHY）吞脉冲**：
+   - `RXFLVL` 处理 `STS_DATA_UPDT` 刚执行 `CGINAK` 退出后约 200 ns，NVIC tail-chain 立即进入 `STS_XFER_COMP` 再次置位 `SGINAK`；前一次 `CGINAK` 尚未同步完会覆盖新 `SGINAK`，导致 `GINAKEFF` 超时并拖慢 `0x39` 全双工速率。
+
+### 8.2 驱动层最小修复
+仅修改 `GD32F350_FT2232H_DAP/gd32_bsp/dwc2/usb_dc_dwc2.c`（+48 行，以 `dwc2_is_gd32_no_hwcfg(busid)` 严格门控，零改动 `common/` 与 CH32 `App/`）：
+- 新增 `dwc2_gd32_fifo_lock_in()` / `dwc2_gd32_fifo_unlock_in()`：
+  - **快路径零开销**：当 `EP0–EP3 IN` 的 `DIEPCTL_EPENA` 均为 `0`（如 `0x19` 纯写下载）或 `GINTSTS.GINAKEFF` 已置位（嵌套调用）时直接返回。
+  - **IN 互斥与 CDC 同步**：置位 `DCTL |= SGINAK` 并轮询等待 `GINTSTS.GINAKEFF`（每 16 次迭代重申 `SGINAK` 规避 48 MHz CDC 吞脉冲，上限 1000 次 ≈ 100 µs > 单包最大 60 µs）；释放时写 `DCTL |= CGINAK` 并等待 `GINAKEFF` 清零。
+- 包裹全部 CPU 访问单口 FIFO SRAM 的路径：`USBD_IRQHandler` 中整个 `RXFLVL` 块（`GRXSTSP` + `dwc2_ep_read()` + 丢弃读循环）、`dwc2_ep_write()` 与 `dwc2_ep_read()`。
+
+### 8.3 实板验收与压测结果（`71CCCBA` / `GD71CCCBW`）
+- **标准 §6 验收**（`--stress-kb 512 --ber-kb 32 --concurrent-sec 10`）：**8/8 PASS（35.72 s）**
+  - `T05_jtag_sweep_ber`：`0 / 262,144` bit err @ 30 MHz（`258.6 KiB/s`）
+  - `T06_mpsse_stress`（512 KB）：`0x19 TX = 914.3 KiB/s`（`7.49 Mbps`）、`0x39 RW = 259.5 KiB/s`（`2.13 Mbps`），`0 err`
+  - `T07_swd_dap_stress`：5× 会话 + 20×4 KB Flash `SHA256=d09cc89bb968` PASS
+  - `T08_concurrent_stress`（10 s）：`JTAG = 1980 ops` + `SWD = 405 ops`，`0 err`
+- **扩展重压**（`--stress-kb 2048 --ber-kb 64 --concurrent-sec 30`）：**8/8 PASS（63.45 s）**
+  - `T05_jtag_sweep_ber`：`0 / 524,288` bit err @ 30 MHz（`258.8 KiB/s`）
+  - `T06_mpsse_stress`（2048 KB）：`0x19 TX = 918.3 KiB/s`（`7.52 Mbps`）、`0x39 RW = 262.5 KiB/s`（`2.15 Mbps`），`0 err`
+  - `T08_concurrent_stress`（30 s）：`JTAG = 5134 ops` + `SWD = 1651 ops`，`0 err`
+  - 压测后实时 SRAM 诊断计数器：`g_out_discard_bytes = 0`、`g_out_recov = 0`、`g_in_recov = 0`、`dbg_cnt_in_fail = 0`、`dbg_cnt_flush_to = 0`。
+- **构建矩阵**：GD32 默认构建（App `30,060 B` + BL `14,024 B`，合并 `50,632 / 65,536 B = 77.3%`）及 CH32V30x `App/` 全部 6 个变体（`build`, `build_a7`, `build_fs`, `build_ft232h`, `build_spi1_usart3`, `build_strict`）均零 C 编译警告通过。
