@@ -57,12 +57,108 @@ public partial class App : Application
             if (cmd is "--help" or "-h")
             {
                 Console.WriteLine("XLinkStudio CLI / Agent API (add --json for machine-readable output):");
-                Console.WriteLine("  --list [--json]                      List FTDI D2XX & WinUSB Bootloader (4348:55E1) devices");
-                Console.WriteLine("  --info [--sn <SN>] [--json]          Query App/BL version via D2XX 0xF0");
-                Console.WriteLine("  --bl-info [--json]                   Query Bootloader metadata via native WinUSB");
-                Console.WriteLine("  --enter-bl [--sn <SN>] [--json]      Soft-trigger Bootloader via D2XX 0xF0");
-                Console.WriteLine("  --flash <hex|bin> [--sn SN] [--json] Trigger BL (if App present) & flash via native WinUSB");
+                Console.WriteLine("  --list [--json]                                  List FTDI D2XX & WinUSB Bootloader (4348:55E1) devices");
+                Console.WriteLine("  --drivers [--json]                               Inspect Windows USB interface drivers & COM port mapping");
+                Console.WriteLine("  --probe <jtag|swd|all> [--sn SN|--all] [--freq Hz] [--under-reset] [--json]");
+                Console.WriteLine("                                                   Probe JTAG chain IDCODE and/or SWD DPIDR/CPUID (scans all when --sn omitted)");
+                Console.WriteLine("  --info [--sn <SN>] [--json]                      Query App/BL version via D2XX 0xF0");
+                Console.WriteLine("  --bl-info [--json]                               Query Bootloader metadata via native WinUSB");
+                Console.WriteLine("  --enter-bl [--sn <SN>] [--json]                  Soft-trigger Bootloader via D2XX 0xF0");
+                Console.WriteLine("  --flash <hex|bin> [--sn SN] [--json]             Trigger BL (if App present) & flash via native WinUSB");
                 return 0;
+            }
+
+            if (cmd == "--drivers")
+            {
+                var drv = WindowsDriverInspect.InspectPresentXLinkInterfaces();
+                if (jsonMode)
+                {
+                    EmitJson(new { ok = true, interfaces = drv });
+                }
+                else
+                {
+                    Console.WriteLine($"[Windows USB Interfaces] {drv.Count} interface(s):");
+                    foreach (var d in drv)
+                        Console.WriteLine($"  {d.VidPid} {d.SerialNumber,-11} {d.InterfaceId,-5} | {d.RoleGuess,-20} | {d.DriverService,-8} | {d.ComPort,-6} | [{d.StatusLevel}] {d.StatusHint}");
+                }
+                return 0;
+            }
+
+            if (cmd == "--probe")
+            {
+                string mode = (args.Length >= 2 && !args[1].StartsWith('-')) ? args[1].ToLowerInvariant() : "all";
+                if (mode is not ("jtag" or "swd" or "all"))
+                    return Fail(1, $"Invalid probe mode '{mode}' (use jtag, swd, or all)");
+
+                uint freq = 1_000_000;
+                if (uint.TryParse(GetOpt("--freq"), out uint parsedFreq) && parsedFreq >= 10_000)
+                    freq = parsedFreq;
+                bool underReset = args.Any(a => a.Equals("--under-reset", StringComparison.OrdinalIgnoreCase));
+                string? snOpt = GetOpt("--sn");
+                bool scanAll = args.Any(a => a.Equals("--all", StringComparison.OrdinalIgnoreCase)) ||
+                               string.IsNullOrWhiteSpace(snOpt) ||
+                               snOpt.Equals("all", StringComparison.OrdinalIgnoreCase);
+
+                List<JtagProbeResult> jtagAll = [];
+                List<SwdProbeResult> swdAll = [];
+
+                if (mode is "jtag" or "all")
+                {
+                    if (scanAll)
+                    {
+                        var chA = D2xxNative.ListDevices()
+                            .Where(d => d.Vid == 0x0403 && (d.Pid == 0x6010 || d.Pid == 0x6011 || d.Pid == 0x6014) && d.IsChannelA)
+                            .Select(d => d.SerialNumber)
+                            .ToList();
+                        jtagAll = chA.Count > 0
+                            ? TargetProbeService.ProbeAllJtag(chA, freq)
+                            : [new JtagProbeResult(false, "", freq, [], "未检测到 FTDI Channel A 设备", "")];
+                    }
+                    else
+                    {
+                        jtagAll = [TargetProbeService.ProbeJtag(snOpt!, freq)];
+                    }
+                }
+
+                if (mode is "swd" or "all")
+                {
+                    var paths = TargetProbeService.FindCmsisDapV2DevicePaths();
+                    if (paths.Count == 0)
+                    {
+                        swdAll = [TargetProbeService.ProbeSwd(null, freq, underReset)];
+                    }
+                    else
+                    {
+                        foreach (var p in paths)
+                            swdAll.Add(TargetProbeService.ProbeSwd(p, freq, underReset));
+                    }
+                }
+
+                JtagProbeResult? jtagFirst = jtagAll.FirstOrDefault(r => r.Ok) ?? jtagAll.FirstOrDefault();
+                SwdProbeResult? swdFirst = swdAll.FirstOrDefault(r => r.Ok) ?? swdAll.FirstOrDefault();
+                bool anyOk = jtagAll.Any(r => r.Ok) || swdAll.Any(r => r.Ok);
+
+                if (jsonMode)
+                {
+                    EmitJson(new { ok = anyOk, mode, freq_hz = freq, scan_all = scanAll, jtag = jtagFirst, jtag_all = jtagAll, swd = swdFirst, swd_all = swdAll });
+                }
+                else
+                {
+                    foreach (var j in jtagAll)
+                    {
+                        Console.WriteLine($"[JTAG {j.SerialNumber,-8}] {(j.Ok ? "OK  " : "FAIL")}: {j.Message}");
+                        foreach (var t in j.Taps)
+                            Console.WriteLine($"    TAP[{t.Index}] {t.IdCodeHex,-14} {t.DeviceName} ({t.Manufacturer}, Rev {t.Version})");
+                    }
+                    foreach (var s in swdAll)
+                    {
+                        string label = string.IsNullOrEmpty(s.AdapterSerial) ? "SWD" : s.AdapterSerial;
+                        Console.WriteLine($"[SWD  {label,-9}] {(s.Ok ? "OK  " : "FAIL")}: {s.Message}");
+                        if (s.Ok)
+                            Console.WriteLine($"    DPIDR={s.DpIdrHex} ({s.DpVersion}) AP0_IDR={s.Ap0IdrHex} CPUID={s.CpuIdHex} Core={s.CoreName}");
+                    }
+                }
+                return anyOk ? 0 : 3;
             }
 
             if (cmd == "--list")
@@ -186,7 +282,7 @@ public partial class App : Application
     private static string? FindDefaultChannelASn()
     {
         var devs = D2xxNative.ListDevices();
-        var match = devs.FirstOrDefault(d => d.Vid == 0x0403 && d.Pid == 0x6010 && d.IsChannelA);
+        var match = devs.FirstOrDefault(d => d.Vid == 0x0403 && (d.Pid == 0x6010 || d.Pid == 0x6011 || d.Pid == 0x6014) && d.IsChannelA);
         return match?.SerialNumber;
     }
 }

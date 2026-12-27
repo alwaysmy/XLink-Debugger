@@ -17,7 +17,10 @@ public sealed record FtdiDeviceItem(
 {
     public ushort Vid => (ushort)(Id >> 16);
     public ushort Pid => (ushort)(Id & 0xFFFF);
-    public bool IsChannelA => !SerialNumber.EndsWith("B", StringComparison.OrdinalIgnoreCase);
+    public bool IsChannelA =>
+        Pid == 0x6014 ||
+        SerialNumber.EndsWith("A", StringComparison.OrdinalIgnoreCase) ||
+        Description.EndsWith(" A", StringComparison.OrdinalIgnoreCase);
     public string DisplayText => $"[{Index}] {Description}  |  SN: {SerialNumber}  |  {Vid:X4}:{Pid:X4}";
 }
 
@@ -289,6 +292,38 @@ public static class D2xxNative
         }
     }
 
+    internal static bool ExecuteMpsse(
+        string serialNumber,
+        Func<Func<byte[], bool>, Func<int, int, byte[]>, Action, bool> action,
+        out string error)
+    {
+        if (!OpenMpsse(serialNumber, out IntPtr handle, out error))
+            return false;
+
+        try
+        {
+            bool WriteFn(byte[] data)
+            {
+                return FT_Write(handle, data, (uint)data.Length, out uint written) == FT_OK &&
+                       written == data.Length;
+            }
+
+            byte[] ReadFn(int count, int timeoutMs) => ReadExact(handle, count, timeoutMs);
+            void PurgeFn() => FT_Purge(handle, FT_PURGE_RX | FT_PURGE_TX);
+
+            return action(WriteFn, ReadFn, PurgeFn);
+        }
+        finally
+        {
+            try
+            {
+                FT_SetBitMode(handle, 0x00, FT_BITMODE_RESET);
+            }
+            catch { /* ignore */ }
+            FT_Close(handle);
+        }
+    }
+
     private static bool OpenMpsse(string serialNumber, out IntPtr handle, out string error)
     {
         handle = IntPtr.Zero;
@@ -323,9 +358,9 @@ public static class D2xxNative
     {
         var acc = new List<byte>(expected);
         var buf = new byte[64];
-        int deadline = Environment.TickCount + timeoutMs;
+        long deadline = Environment.TickCount64 + timeoutMs;
 
-        while (acc.Count < expected && Environment.TickCount < deadline)
+        while (acc.Count < expected && Environment.TickCount64 < deadline)
         {
             if (FT_GetQueueStatus(handle, out uint queued) == FT_OK && queued > 0)
             {

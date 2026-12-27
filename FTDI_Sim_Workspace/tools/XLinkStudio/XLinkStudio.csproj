@@ -8,7 +8,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AssemblyName>XLinkStudio</AssemblyName>
     <RootNamespace>XLinkStudio</RootNamespace>
-    <Version>1.6.0</Version>
+    <Version>1.7.1</Version>
     <Company>XLink</Company>
     <Product>XLink Studio</Product>
     <Description>XLink (CH32V30x FT2232H + CMSIS-DAP v2) Native WinUSB Upgrader, Agent CLI &amp; Pin/String Configurator</Description>
