@@ -38,9 +38,6 @@ static inline void set_tck(int val)
 }
 //C语言版模拟IO操作TODO:先放这里
 
-//ftdi mpsse中，传输数据一定是字节，对于bit传输，长度不会超过8，这里暂时不修改
-#define USE_C_JTAG 1
-#if (USE_C_JTAG==1)
 /* 提前声明控制标志，供内部回环 (0x84/0x85) 使用 */
 static int m_ctrl = CTRL_DIV5;
 
@@ -51,25 +48,30 @@ u8 jtag_trans_msb_1_c(u8 data, u16 bcnt, u32 delay);
 u8 jtag_trans_tms_0_c(u8 data, u16 bcnt, u32 delay);
 u8 jtag_trans_tms_1_c(u8 data, u16 bcnt, u32 delay);
 
-static inline void jtag_half_delay(u32 delay)
+static inline __attribute__((always_inline)) void jtag_half_delay(u32 delay)
 {
     if (delay > 1U) {
-        for (volatile u32 d = 1U; d < delay; d++) {
-            asm volatile ("nop");
-        }
+        u32 d = delay - 1U;
+        do {
+            /* 保持与原 -Os volatile 循环 (~10-12 周期/轮) 近似的单轮开销，防止 -O2 内联后低速 Bit-Bang 偏快 */
+            asm volatile ("nop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop");
+        } while (--d);
     }
 }
 
 // LSB first, TCK starts at 0, write on falling (-ve), sample on rising (+ve)
+__attribute__((optimize("O2")))
 u8 jtag_trans_lsb_0_c(u8 data, u16 bcnt, u32 delay)
 {
-    u8 rdata = 0;
-    u32 tdo_bit;
+    u32 rdata = 0;
+    u32 d = data;
+    u32 cnt = bcnt;
+    const int loopback = (m_ctrl & CTRL_LOOPBACK);
 
-    while(bcnt--) {
+    while (cnt--) {
         TCK_PORT->BCR = TCK_MASK;
 
-        if(data & 0x01) {
+        if (d & 0x01U) {
             TDI_PORT->BSHR = TDI_MASK;
         } else {
             TDI_PORT->BCR = TDI_MASK;
@@ -77,38 +79,37 @@ u8 jtag_trans_lsb_0_c(u8 data, u16 bcnt, u32 delay)
 
         jtag_half_delay(delay);
 
-        if (m_ctrl & CTRL_LOOPBACK) {
-            tdo_bit = (data & 0x01);
-        } else {
-            tdo_bit = (TDO_PORT->INDR & (1 << GPIO_TDO)) ? 1 : 0;
-        }
+        u32 tdo_bit = loopback ? (d & 0x01U) : (TDO_PORT->INDR & (1U << GPIO_TDO));
 
         TCK_PORT->BSHR = TCK_MASK;
 
         rdata >>= 1;
-        if(tdo_bit) {
-            rdata |= 0x80;
+        if (tdo_bit) {
+            rdata |= 0x80U;
         }
 
-        data >>= 1;
+        d >>= 1;
 
         jtag_half_delay(delay);
     }
 
     TCK_PORT->BCR = TCK_MASK;
-    return rdata;
+    return (u8)rdata;
 }
 
 // LSB first, TCK starts at 1, write on rising (+ve), sample on falling (-ve)
+__attribute__((optimize("O2")))
 u8 jtag_trans_lsb_1_c(u8 data, u16 bcnt, u32 delay)
 {
-    u8 rdata = 0;
-    u32 tdo_bit;
+    u32 rdata = 0;
+    u32 d = data;
+    u32 cnt = bcnt;
+    const int loopback = (m_ctrl & CTRL_LOOPBACK);
 
-    while(bcnt--) {
+    while (cnt--) {
         TCK_PORT->BSHR = TCK_MASK;
 
-        if(data & 0x01) {
+        if (d & 0x01U) {
             TDI_PORT->BSHR = TDI_MASK;
         } else {
             TDI_PORT->BCR = TDI_MASK;
@@ -116,38 +117,37 @@ u8 jtag_trans_lsb_1_c(u8 data, u16 bcnt, u32 delay)
 
         jtag_half_delay(delay);
 
-        if (m_ctrl & CTRL_LOOPBACK) {
-            tdo_bit = (data & 0x01);
-        } else {
-            tdo_bit = (TDO_PORT->INDR & (1 << GPIO_TDO)) ? 1 : 0;
-        }
+        u32 tdo_bit = loopback ? (d & 0x01U) : (TDO_PORT->INDR & (1U << GPIO_TDO));
 
         TCK_PORT->BCR = TCK_MASK;
 
         rdata >>= 1;
-        if(tdo_bit) {
-            rdata |= 0x80;
+        if (tdo_bit) {
+            rdata |= 0x80U;
         }
 
-        data >>= 1;
+        d >>= 1;
 
         jtag_half_delay(delay);
     }
 
     TCK_PORT->BSHR = TCK_MASK;
-    return rdata;
+    return (u8)rdata;
 }
 
 // MSB first, TCK starts at 0, write on falling (-ve), sample on rising (+ve)
+__attribute__((optimize("O2")))
 u8 jtag_trans_msb_0_c(u8 data, u16 bcnt, u32 delay)
 {
-    u8 rdata = 0;
-    u32 tdo_bit;
+    u32 rdata = 0;
+    u32 d = data;
+    u32 cnt = bcnt;
+    const int loopback = (m_ctrl & CTRL_LOOPBACK);
 
-    while(bcnt--) {
+    while (cnt--) {
         TCK_PORT->BCR = TCK_MASK;
 
-        if(data & 0x80) {
+        if (d & 0x80U) {
             TDI_PORT->BSHR = TDI_MASK;
         } else {
             TDI_PORT->BCR = TDI_MASK;
@@ -155,38 +155,37 @@ u8 jtag_trans_msb_0_c(u8 data, u16 bcnt, u32 delay)
 
         jtag_half_delay(delay);
 
-        if (m_ctrl & CTRL_LOOPBACK) {
-            tdo_bit = (data & 0x80) ? 1 : 0;
-        } else {
-            tdo_bit = (TDO_PORT->INDR & (1 << GPIO_TDO)) ? 1 : 0;
-        }
+        u32 tdo_bit = loopback ? (d & 0x80U) : (TDO_PORT->INDR & (1U << GPIO_TDO));
 
         TCK_PORT->BSHR = TCK_MASK;
 
         rdata <<= 1;
-        if(tdo_bit) {
-            rdata |= 0x01;
+        if (tdo_bit) {
+            rdata |= 0x01U;
         }
 
-        data <<= 1;
+        d <<= 1;
 
         jtag_half_delay(delay);
     }
 
     TCK_PORT->BCR = TCK_MASK;
-    return rdata;
+    return (u8)rdata;
 }
 
 // MSB first, TCK starts at 1, write on rising (+ve), sample on falling (-ve)
+__attribute__((optimize("O2")))
 u8 jtag_trans_msb_1_c(u8 data, u16 bcnt, u32 delay)
 {
-    u8 rdata = 0;
-    u32 tdo_bit;
+    u32 rdata = 0;
+    u32 d = data;
+    u32 cnt = bcnt;
+    const int loopback = (m_ctrl & CTRL_LOOPBACK);
 
-    while(bcnt--) {
+    while (cnt--) {
         TCK_PORT->BSHR = TCK_MASK;
 
-        if(data & 0x80) {
+        if (d & 0x80U) {
             TDI_PORT->BSHR = TDI_MASK;
         } else {
             TDI_PORT->BCR = TDI_MASK;
@@ -194,38 +193,37 @@ u8 jtag_trans_msb_1_c(u8 data, u16 bcnt, u32 delay)
 
         jtag_half_delay(delay);
 
-        if (m_ctrl & CTRL_LOOPBACK) {
-            tdo_bit = (data & 0x80) ? 1 : 0;
-        } else {
-            tdo_bit = (TDO_PORT->INDR & (1 << GPIO_TDO)) ? 1 : 0;
-        }
+        u32 tdo_bit = loopback ? (d & 0x80U) : (TDO_PORT->INDR & (1U << GPIO_TDO));
 
         TCK_PORT->BCR = TCK_MASK;
 
         rdata <<= 1;
-        if(tdo_bit) {
-            rdata |= 0x01;
+        if (tdo_bit) {
+            rdata |= 0x01U;
         }
 
-        data <<= 1;
+        d <<= 1;
 
         jtag_half_delay(delay);
     }
 
     TCK_PORT->BSHR = TCK_MASK;
-    return rdata;
+    return (u8)rdata;
 }
 
 // TMS mode, TCK starts at 0, write on falling (-ve), sample on rising (+ve)
+__attribute__((optimize("O2")))
 u8 jtag_trans_tms_0_c(u8 data, u16 bcnt, u32 delay)
 {
-    u8 rdata = 0;
-    u32 tdo_bit;
+    u32 rdata = 0;
+    u32 d = data;
+    u32 cnt = bcnt;
+    const int loopback = (m_ctrl & CTRL_LOOPBACK);
 
-    while(bcnt--) {
+    while (cnt--) {
         TCK_PORT->BCR = TCK_MASK;
 
-        if(data & 0x01) {
+        if (d & 0x01U) {
             TMS_PORT->BSHR = TMS_MASK;
         } else {
             TMS_PORT->BCR = TMS_MASK;
@@ -233,38 +231,37 @@ u8 jtag_trans_tms_0_c(u8 data, u16 bcnt, u32 delay)
 
         jtag_half_delay(delay);
 
-        if (m_ctrl & CTRL_LOOPBACK) {
-            tdo_bit = (TDI_PORT->OUTDR & TDI_MASK) ? 1 : 0;
-        } else {
-            tdo_bit = (TDO_PORT->INDR & (1 << GPIO_TDO)) ? 1 : 0;
-        }
+        u32 tdo_bit = loopback ? (TDI_PORT->OUTDR & TDI_MASK) : (TDO_PORT->INDR & (1U << GPIO_TDO));
 
         TCK_PORT->BSHR = TCK_MASK;
 
         rdata >>= 1;
-        if(tdo_bit) {
-            rdata |= 0x80;
+        if (tdo_bit) {
+            rdata |= 0x80U;
         }
 
-        data >>= 1;
+        d >>= 1;
 
         jtag_half_delay(delay);
     }
 
     TCK_PORT->BCR = TCK_MASK;
-    return rdata;
+    return (u8)rdata;
 }
 
 // TMS mode, TCK starts at 1, write on rising (+ve), sample on falling (-ve)
+__attribute__((optimize("O2")))
 u8 jtag_trans_tms_1_c(u8 data, u16 bcnt, u32 delay)
 {
-    u8 rdata = 0;
-    u32 tdo_bit;
+    u32 rdata = 0;
+    u32 d = data;
+    u32 cnt = bcnt;
+    const int loopback = (m_ctrl & CTRL_LOOPBACK);
 
-    while(bcnt--) {
+    while (cnt--) {
         TCK_PORT->BSHR = TCK_MASK;
 
-        if(data & 0x01) {
+        if (d & 0x01U) {
             TMS_PORT->BSHR = TMS_MASK;
         } else {
             TMS_PORT->BCR = TMS_MASK;
@@ -272,30 +269,151 @@ u8 jtag_trans_tms_1_c(u8 data, u16 bcnt, u32 delay)
 
         jtag_half_delay(delay);
 
-        if (m_ctrl & CTRL_LOOPBACK) {
-            tdo_bit = (TDI_PORT->OUTDR & TDI_MASK) ? 1 : 0;
-        } else {
-            tdo_bit = (TDO_PORT->INDR & (1 << GPIO_TDO)) ? 1 : 0;
-        }
+        u32 tdo_bit = loopback ? (TDI_PORT->OUTDR & TDI_MASK) : (TDO_PORT->INDR & (1U << GPIO_TDO));
 
         TCK_PORT->BCR = TCK_MASK;
 
         rdata >>= 1;
-        if(tdo_bit) {
-            rdata |= 0x80;
+        if (tdo_bit) {
+            rdata |= 0x80U;
         }
 
-        data >>= 1;
+        d >>= 1;
 
         jtag_half_delay(delay);
     }
 
     TCK_PORT->BSHR = TCK_MASK;
-    return rdata;
+    return (u8)rdata;
 }
+
+/* 可移植高速块级 C Bit-Bang (LSB-first Mode 0: 下降沿写 TDI / 上升沿采 TDO)。
+ * 当 TCK 与 TDI 同属一个 GPIO 端口时利用 32 位 BSHR 一次写同时清 TCK + 置/清 TDI，
+ * 并展开 8 bit 消除逐字节状态机与函数指针开销（同样适用于 GD32 GPIO_BOP）。 */
+static uint8_t jtag_bulk_rx_buf[512];
+
+__attribute__((optimize("O2")))
+static void jtag_bb_bulk_lsb0_c(const u8 *tx, u8 *rx, u32 len, int loopback, u32 half_nops)
+{
+    const u32 tck1 = (u32)TCK_MASK;
+    const u32 tdo_mask = (1U << GPIO_TDO);
+#if (TCK_GROUP == TDI_GROUP)
+    const u32 tck0_tdi0 = ((u32)TCK_MASK << 16) | ((u32)TDI_MASK << 16);
+    const u32 tck0_tdi1 = ((u32)TCK_MASK << 16) | (u32)TDI_MASK;
+#define BB_FALL_SET_TDI(cond) \
+    do { TCK_PORT->BSHR = (cond) ? tck0_tdi1 : tck0_tdi0; } while (0)
 #else
-static int m_ctrl = CTRL_DIV5;
+#define BB_FALL_SET_TDI(cond) \
+    do { \
+        TCK_PORT->BCR = tck1; \
+        if (cond) { TDI_PORT->BSHR = TDI_MASK; } else { TDI_PORT->BCR = TDI_MASK; } \
+    } while (0)
 #endif
+
+    if (half_nops == 0U) {
+        if (rx == NULL) {
+            for (u32 i = 0; i < len; i++) {
+                u32 d = tx ? tx[i] : 0xFFU;
+#define BB_W_BIT(m) do { \
+    BB_FALL_SET_TDI(d & (m)); \
+    asm volatile ("nop"); \
+    TCK_PORT->BSHR = tck1; \
+} while (0)
+                BB_W_BIT(0x01U); BB_W_BIT(0x02U); BB_W_BIT(0x04U); BB_W_BIT(0x08U);
+                BB_W_BIT(0x10U); BB_W_BIT(0x20U); BB_W_BIT(0x40U); BB_W_BIT(0x80U);
+#undef BB_W_BIT
+            }
+        } else if (tx == NULL) {
+            /* 纯读命令 (如 0x28)：仅翻转 TCK，严格保持 TDI 原锁存电平不变 */
+            if (loopback) {
+                u8 lb_byte = (TDI_PORT->OUTDR & TDI_MASK) ? 0xFFU : 0x00U;
+                for (u32 i = 0; i < len; i++) {
+#define BB_RO_LB_BIT() do { \
+    TCK_PORT->BCR = tck1; \
+    asm volatile ("nop"); \
+    TCK_PORT->BSHR = tck1; \
+} while (0)
+                    BB_RO_LB_BIT(); BB_RO_LB_BIT(); BB_RO_LB_BIT(); BB_RO_LB_BIT();
+                    BB_RO_LB_BIT(); BB_RO_LB_BIT(); BB_RO_LB_BIT(); BB_RO_LB_BIT();
+#undef BB_RO_LB_BIT
+                    rx[i] = lb_byte;
+                }
+            } else {
+                for (u32 i = 0; i < len; i++) {
+                    u32 r = 0U;
+#define BB_RO_BIT(m) do { \
+    TCK_PORT->BCR = tck1; \
+    asm volatile ("nop\n\tnop"); \
+    u32 tdo = TDO_PORT->INDR; \
+    TCK_PORT->BSHR = tck1; \
+    if (tdo & tdo_mask) r |= (m); \
+} while (0)
+                    BB_RO_BIT(0x01U); BB_RO_BIT(0x02U); BB_RO_BIT(0x04U); BB_RO_BIT(0x08U);
+                    BB_RO_BIT(0x10U); BB_RO_BIT(0x20U); BB_RO_BIT(0x40U); BB_RO_BIT(0x80U);
+#undef BB_RO_BIT
+                    rx[i] = (u8)r;
+                }
+            }
+        } else if (loopback) {
+            for (u32 i = 0; i < len; i++) {
+                u32 d = tx[i];
+#define BB_LB_BIT(m) do { \
+    BB_FALL_SET_TDI(d & (m)); \
+    asm volatile ("nop"); \
+    TCK_PORT->BSHR = tck1; \
+} while (0)
+                BB_LB_BIT(0x01U); BB_LB_BIT(0x02U); BB_LB_BIT(0x04U); BB_LB_BIT(0x08U);
+                BB_LB_BIT(0x10U); BB_LB_BIT(0x20U); BB_LB_BIT(0x40U); BB_LB_BIT(0x80U);
+#undef BB_LB_BIT
+                rx[i] = (u8)d;
+            }
+        } else {
+            for (u32 i = 0; i < len; i++) {
+                u32 d = tx[i];
+                u32 r = 0U;
+#define BB_RW_BIT(m) do { \
+    BB_FALL_SET_TDI(d & (m)); \
+    asm volatile ("nop\n\tnop"); \
+    u32 tdo = TDO_PORT->INDR; \
+    TCK_PORT->BSHR = tck1; \
+    if (tdo & tdo_mask) r |= (m); \
+} while (0)
+                BB_RW_BIT(0x01U); BB_RW_BIT(0x02U); BB_RW_BIT(0x04U); BB_RW_BIT(0x08U);
+                BB_RW_BIT(0x10U); BB_RW_BIT(0x20U); BB_RW_BIT(0x40U); BB_RW_BIT(0x80U);
+#undef BB_RW_BIT
+                rx[i] = (u8)r;
+            }
+        }
+    } else {
+        for (u32 i = 0; i < len; i++) {
+            u32 d = tx ? tx[i] : 0xFFU;
+            u32 r = 0U;
+            for (u32 bit = 0; bit < 8U; bit++) {
+                if (tx != NULL) {
+                    BB_FALL_SET_TDI(d & 0x01U);
+                } else {
+                    TCK_PORT->BCR = tck1;
+                }
+                for (u32 n = 0; n < half_nops; n++) { asm volatile ("nop"); }
+                u32 tdo_bit = loopback ? (tx ? (d & 0x01U) : (TDI_PORT->OUTDR & TDI_MASK))
+                                       : (TDO_PORT->INDR & tdo_mask);
+                TCK_PORT->BSHR = tck1;
+                if (rx != NULL) {
+                    r >>= 1;
+                    if (tdo_bit) r |= 0x80U;
+                }
+                d >>= 1;
+                for (u32 n = 0; n < half_nops; n++) { asm volatile ("nop"); }
+            }
+            if (rx != NULL) {
+                rx[i] = (u8)r;
+            }
+        }
+    }
+
+#undef BB_FALL_SET_TDI
+    TCK_PORT->BCR = tck1;
+}
 
 
 /* ADBUS / ACBUS 影子寄存器与未映射输入位兼容上拉掩码（满足 Vivado/Digilent 线缆在位检测，同时不破坏 0x80/0x82 真实输出回读） */
@@ -594,7 +712,14 @@ static uint8_t tck_fast_nops = 0; /* 0x4B 高速路径半周期微调 NOP 数，
 #define JTAG_SPI_SCK_MASK     0xFF0FFFFFU
 #define JTAG_SPI_SCK_AF       0x00B00000U
 #endif
-static uint8_t spi_rx_buf[512];
+#if defined(BOARD_SPI1_USART3) && (FTDI_DEV != FT232H)
+/* [历史板卡兼容] BOARD_SPI1_USART3 硬件组合中 SPI1 与 USART3 共用 DMA1_Channel2/3；
+ * 此处仅对该板型条件编译启用 SPI1 CPU 轮询，不影响主线板型。 */
+#define JTAG_SPI_NO_DMA       1
+#else
+#define JTAG_SPI_NO_DMA       0
+#endif
+#define spi_rx_buf            jtag_bulk_rx_buf
 static uint8_t spi_dummy_tx = 0xFF;
 static uint16_t spi1_prescaler = SPI_BaudRatePrescaler_8; /* 默认 18 MHz (144MHz / 8) */
 static uint8_t spi1_hw_ready = 1;
@@ -605,6 +730,37 @@ static void spi1_update_prescaler(uint32_t req_hz)
 	 * USBD_EVENT_RESET -> mpsse_reset() 打断前台在途 SPI 传输）；下次 spi1_dma_burst()
 	 * 入口直接比对硬件 CTLR1 并在空闲态安全重配。 */
 	spi1_hw_ready = 1;
+#if defined(JTAG_SPI_STRICT_FREQ) && (JTAG_SPI_STRICT_FREQ == 1)
+	/* 严格不超频模式：非超频时主频自动切至 120 MHz (PCLK1=PCLK2=120 MHz)，
+	 * 按实际 SPI 外设时钟动态选档，保证实际 SPI TCK 严格 <= req_hz
+	 * （120 MHz 下精确命中 30/15/7.5/3.75/1.875 MHz 等标称档位；兼容 OC_TEST_MHZ=168/192/216 MHz） */
+	RCC_ClocksTypeDef clocks;
+	RCC_GetClocksFreq(&clocks);
+#if defined(JTAGATSPI3)
+	uint64_t spi_pclk = (uint64_t)clocks.PCLK1_Frequency;
+#else
+	uint64_t spi_pclk = (uint64_t)clocks.PCLK2_Frequency;
+#endif
+	uint64_t req64 = (uint64_t)req_hz;
+	if (req64 * 4ULL >= spi_pclk) {
+		spi1_prescaler = SPI_BaudRatePrescaler_4;
+	} else if (req64 * 8ULL >= spi_pclk) {
+		spi1_prescaler = SPI_BaudRatePrescaler_8;
+	} else if (req64 * 16ULL >= spi_pclk) {
+		spi1_prescaler = SPI_BaudRatePrescaler_16;
+	} else if (req64 * 32ULL >= spi_pclk) {
+		spi1_prescaler = SPI_BaudRatePrescaler_32;
+	} else if (req64 * 64ULL >= spi_pclk) {
+		spi1_prescaler = SPI_BaudRatePrescaler_64;
+	} else if (req64 * 128ULL >= spi_pclk) {
+		spi1_prescaler = SPI_BaudRatePrescaler_128;
+	} else if (req64 * 256ULL >= spi_pclk) {
+		spi1_prescaler = SPI_BaudRatePrescaler_256;
+	} else {
+		spi1_hw_ready = 0; /* 超低频回退 Bit-Bang */
+	}
+#else
+	/* 默认高吞吐就近档位：允许适度向上匹配以压榨极限吞吐（如 30MHz -> 36MHz, 15MHz -> 18MHz） */
 	if (req_hz >= 24000000U) {
 		spi1_prescaler = SPI_BaudRatePrescaler_4;   /* 36 MHz (@144MHz) */
 	} else if (req_hz >= 12000000U) {
@@ -622,6 +778,7 @@ static void spi1_update_prescaler(uint32_t req_hz)
 	} else {
 		spi1_hw_ready = 0; /* 超低频回退 Bit-Bang */
 	}
+#endif
 }
 
 static void spi1_dma_burst(const uint8_t *tx_buf, uint8_t *rx_buf, uint16_t len, uint8_t lsb_first, uint8_t sck_only)
@@ -651,8 +808,15 @@ static void spi1_dma_burst(const uint8_t *tx_buf, uint8_t *rx_buf, uint16_t len,
 		JTAG_SPI_CFG_REG = (saved_cfg & JTAG_SPI_PINS_MASK) | JTAG_SPI_PINS_AF;
 	}
 
-	/* 3. 高速短包 (>=9MHz 且 <=16B，如 ARM DAP 4B DR 扫描) 直接轮询；低速仍走 DMA+UART 轮询防 6Mbps UART 溢流 */
+	/* 3. 高速短包 (>=9MHz 且 <=16B，如 ARM DAP 4B DR 扫描) 或 JTAG_SPI_NO_DMA 直接轮询；低速仍走 DMA+UART 轮询防 6Mbps UART 溢流 */
+#if (JTAG_SPI_NO_DMA == 1)
+	{
+#if (FTDI_DEV != FT232H)
+		extern void cdc_uart_poll(uint8_t busid);
+#endif
+#else
 	if (len <= 16U && spi1_prescaler <= SPI_BaudRatePrescaler_16) {
+#endif
 		if (rx_buf != NULL) {
 			if (len >= 2U && len <= 8U && spi1_prescaler <= SPI_BaudRatePrescaler_4) {
 				/* 36 MHz 短包 2 帧在途背靠背流水线（4B 仅 ~0.89 us），直接写 PFIC 屏蔽 USBHS 防 RX OVR；
@@ -699,33 +863,85 @@ spi_fast_done:
 					memset(rx_buf, 0xFF, len);
 				}
 			} else {
+				uint8_t timed_out = 0U;
 				for (uint16_t i = 0; i < len; i++) {
 					uint8_t out_b = tx_buf ? tx_buf[i] : spi_dummy_tx;
-					while ((JTAG_HWSPI->STATR & SPI_I2S_FLAG_TXE) == 0U) { }
+					uint32_t tmo = 200000U;
+					while (((JTAG_HWSPI->STATR & SPI_I2S_FLAG_TXE) == 0U) && --tmo) { }
+					if (tmo == 0U) { timed_out = 1U; break; }
 					JTAG_HWSPI->DATAR = out_b;
-					while ((JTAG_HWSPI->STATR & SPI_I2S_FLAG_RXNE) == 0U) { }
+					tmo = 200000U;
+					while (((JTAG_HWSPI->STATR & SPI_I2S_FLAG_RXNE) == 0U) && --tmo) { }
+					if (tmo == 0U) { timed_out = 1U; break; }
 					rx_buf[i] = (uint8_t)JTAG_HWSPI->DATAR;
+#if (JTAG_SPI_NO_DMA == 1) && (FTDI_DEV != FT232H)
+					if (spi1_prescaler >= SPI_BaudRatePrescaler_32 && (i & 15U) == 15U) {
+						cdc_uart_poll(0);
+					}
+#endif
 				}
-				while ((JTAG_HWSPI->STATR & SPI_I2S_FLAG_TXE) == 0U) { }
-				while ((JTAG_HWSPI->STATR & SPI_I2S_FLAG_BSY) != 0U) { }
+				if (!timed_out) {
+					uint32_t tmo = 200000U;
+					while (((JTAG_HWSPI->STATR & SPI_I2S_FLAG_TXE) == 0U) && --tmo) { }
+					if (tmo == 0U) {
+						timed_out = 1U;
+					} else {
+						tmo = 200000U;
+						while (((JTAG_HWSPI->STATR & SPI_I2S_FLAG_BSY) != 0U) && --tmo) { }
+						if (tmo == 0U) { timed_out = 1U; }
+					}
+				}
+				if (timed_out) {
+					g_jtag_spi_tmo_cnt++;
+					JTAG_HWSPI->CTLR1 &= (uint16_t)(~0x0040U);
+					memset(rx_buf, 0xFF, len);
+				}
 			}
 		} else {
+			uint8_t timed_out = 0U;
 			for (uint16_t i = 0; i < len; i++) {
 				uint8_t out_b = tx_buf ? tx_buf[i] : spi_dummy_tx;
-				while ((JTAG_HWSPI->STATR & SPI_I2S_FLAG_TXE) == 0U) { }
+				uint32_t tmo = 200000U;
+				while (((JTAG_HWSPI->STATR & SPI_I2S_FLAG_TXE) == 0U) && --tmo) { }
+				if (tmo == 0U) { timed_out = 1U; break; }
 				JTAG_HWSPI->DATAR = out_b;
+				if (JTAG_HWSPI->STATR & SPI_I2S_FLAG_RXNE) {
+					(void)JTAG_HWSPI->DATAR;
+				}
+#if (JTAG_SPI_NO_DMA == 1) && (FTDI_DEV != FT232H)
+				if (spi1_prescaler >= SPI_BaudRatePrescaler_32 && (i & 15U) == 15U) {
+					cdc_uart_poll(0);
+				}
+#endif
 			}
-			while ((JTAG_HWSPI->STATR & SPI_I2S_FLAG_TXE) == 0U) { }
-			while ((JTAG_HWSPI->STATR & SPI_I2S_FLAG_BSY) != 0U) { }
+			if (!timed_out) {
+				uint32_t tmo = 200000U;
+				while (((JTAG_HWSPI->STATR & SPI_I2S_FLAG_TXE) == 0U) && --tmo) { }
+				if (tmo == 0U) {
+					timed_out = 1U;
+				} else {
+					tmo = 200000U;
+					while (((JTAG_HWSPI->STATR & SPI_I2S_FLAG_BSY) != 0U) && --tmo) { }
+					if (tmo == 0U) { timed_out = 1U; }
+				}
+			}
+			if (timed_out) {
+				g_jtag_spi_tmo_cnt++;
+				JTAG_HWSPI->CTLR1 &= (uint16_t)(~0x0040U);
+			}
 		}
 
 		TCK_PORT->BCR = TCK_MASK;
 		JTAG_SPI_CFG_REG = saved_cfg;
 		(void)JTAG_HWSPI->DATAR;
 		(void)JTAG_HWSPI->STATR;
+#if (JTAG_SPI_NO_DMA == 1) && (FTDI_DEV != FT232H)
+		cdc_uart_poll(0);
+#endif
 		return;
 	}
 
+#if (JTAG_SPI_NO_DMA == 0)
 	/* 3b. 长包 (>16 B) 或低速 SPI 走 DMA 并行收发，等待期间持续推进 Ch B UART DMA 防止并发溢流 */
 	JTAG_SPI_TX_CH->CFGR = 0;
 	JTAG_SPI_RX_CH->CFGR = 0;
@@ -781,6 +997,7 @@ spi_fast_done:
 	JTAG_HWSPI->CTLR2 = 0;
 	(void)JTAG_HWSPI->DATAR;
 	(void)JTAG_HWSPI->STATR;
+#endif
 }
 #endif
 
@@ -1213,109 +1430,12 @@ int mpsse_execute(uint8_t *req, int req_size)
 							clk_neg_out = (m_cmd & CF_RCLK_F) ? 0 : 1;
 						}
 						if (m_cmd & CF_WTMS) {
-							if (clk_neg_out) {
-								#if (USE_C_JTAG==1)
-								jtag_trans_func = jtag_trans_tms_0_c;
-								#else
-								jtag_trans_func = jtag_trans_tms_0;
-								#endif
-							} else {
-								#if (USE_C_JTAG==1)
-								jtag_trans_func = jtag_trans_tms_1_c;
-								#else
-								jtag_trans_func = jtag_trans_tms_1;
-								#endif
-							}
+							jtag_trans_func = clk_neg_out ? jtag_trans_tms_0_c : jtag_trans_tms_1_c;
 						} else if (m_cmd & CF_LSB) {
-							if (clk_neg_out) {
-								#if (USE_C_JTAG==1)
-								jtag_trans_func = jtag_trans_lsb_0_c;
-								#else
-								jtag_trans_func = jtag_trans_lsb_0;
-								#endif
-							} else {
-								#if (USE_C_JTAG==1)
-								jtag_trans_func = jtag_trans_lsb_1_c;
-								#else
-								jtag_trans_func = jtag_trans_lsb_1;
-								#endif
-							}
+							jtag_trans_func = clk_neg_out ? jtag_trans_lsb_0_c : jtag_trans_lsb_1_c;
 						} else {
-							if (clk_neg_out) {
-								#if (USE_C_JTAG==1)
-								jtag_trans_func = jtag_trans_msb_0_c;
-								#else
-								jtag_trans_func = jtag_trans_msb_0;
-								#endif
-							} else {
-								#if (USE_C_JTAG==1)
-								jtag_trans_func = jtag_trans_msb_1_c;
-								#else
-								jtag_trans_func = jtag_trans_msb_1;
-								#endif
-							}
+							jtag_trans_func = clk_neg_out ? jtag_trans_msb_0_c : jtag_trans_msb_1_c;
 						}
-
-						// 新逻辑，直接switch，加强可读性//TODO:这个在Xilinx上不行
-						// switch (m_cmd) {
-						// 	// --- MSB First ---type==0x00
-						// 	// Group 1: Output on Positive Edge (Bit 0 = 0) -> jtag_trans_msb_1
-						// 	case MPSSE_MSB_OUT_BYTE_POS_EDGE:      // 0x10
-						// 	case MPSSE_MSB_OUT_BIT_POS_EDGE:       // 0x12
-						// 	case MPSSE_MSB_IN_BYTE_POS_EDGE:       // 0x20
-						// 	case MPSSE_MSB_IN_BIT_POS_EDGE:        // 0x22
-						// 	case MPSSE_MSB_RW_BYTE_NEG_IN_POS_OUT: // 0x34 (注意：这是 POS_OUT)
-						// 	case MPSSE_MSB_RW_BIT_NEG_IN_POS_OUT:  // 0x36 (注意：这是 POS_OUT)
-						// 		jtag_trans_func = jtag_trans_msb_1;
-						// 		break;
-						// 	// type==0x01
-						// 	// Group 2: Output on Negative Edge (Bit 0 = 1) -> jtag_trans_msb_0
-						// 	case MPSSE_MSB_OUT_BYTE_NEG_EDGE:      // 0x11
-						// 	case MPSSE_MSB_OUT_BIT_NEG_EDGE:       // 0x13
-						// 	case MPSSE_MSB_IN_BYTE_NEG_EDGE:       // 0x24
-						// 	case MPSSE_MSB_IN_BIT_NEG_EDGE:        // 0x26
-						// 	case MPSSE_MSB_RW_BYTE_POS_IN_NEG_OUT: // 0x31 (注意：这是 NEG_OUT)
-						// 	case MPSSE_MSB_RW_BIT_POS_IN_NEG_OUT:  // 0x33 (注意：这是 NEG_OUT)
-						// 		jtag_trans_func = jtag_trans_msb_0;
-						// 		break;
-
-						// 	// --- LSB First ---(type==0x08)
-						// 	// Group 3: Output on Positive Edge (Bit 0 = 0) -> jtag_trans_lsb_1
-						// 	case MPSSE_LSB_OUT_BYTE_POS_EDGE:      // 0x18
-						// 	case MPSSE_LSB_OUT_BIT_POS_EDGE:       // 0x1A
-						// 	case MPSSE_LSB_IN_BYTE_POS_EDGE:       // 0x28
-						// 	case MPSSE_LSB_IN_BIT_POS_EDGE:        // 0x2A
-						// 	case MPSSE_LSB_RW_BYTE_NEG_IN_POS_OUT: // 0x3C (注意：这是 POS_OUT)
-						// 	case MPSSE_LSB_RW_BIT_NEG_IN_POS_OUT:  // 0x3E (注意：这是 POS_OUT)
-						// 		jtag_trans_func = jtag_trans_lsb_1;
-						// 		break;
-						// 	//(type==0x09
-						// 	// Group 4: Output on Negative Edge (Bit 0 = 1) -> jtag_trans_lsb_0
-						// 	case MPSSE_LSB_OUT_BYTE_NEG_EDGE:      // 0x19
-						// 	case MPSSE_LSB_OUT_BIT_NEG_EDGE:       // 0x1B
-						// 	case MPSSE_LSB_IN_BYTE_NEG_EDGE:       // 0x2C
-						// 	case MPSSE_LSB_IN_BIT_NEG_EDGE:        // 0x2E
-						// 	case MPSSE_LSB_RW_BYTE_POS_IN_NEG_OUT: // 0x39 (注意：这是 NEG_OUT)
-						// 	case MPSSE_LSB_RW_BIT_POS_IN_NEG_OUT:  // 0x3B (注意：这是 NEG_OUT)
-						// 		jtag_trans_func = jtag_trans_lsb_0;
-						// 		break;
-
-						// 	// --- TMS Commands (Always LSB First logic-wise for JTAG) ---
-						// 	case MPSSE_TMS_OUT_POS_EDGE:      // 0x4A
-						// 	case MPSSE_TMS_RW_POS_OUT_POS_IN: // 0x6A
-						// 	case MPSSE_TMS_RW_POS_OUT_NEG_IN: // 0x6E
-						// 		jtag_trans_func = jtag_trans_tms_1;
-						// 		break;
-
-						// 	case MPSSE_TMS_OUT_NEG_EDGE:      // 0x4B
-						// 	case MPSSE_TMS_RW_NEG_OUT_POS_IN: // 0x6B
-						// 	case MPSSE_TMS_RW_NEG_OUT_NEG_IN: // 0x6F
-						// 		jtag_trans_func = jtag_trans_tms_0;
-						// 		break;
-
-						// 	default:
-						// 		break;
-						// 	}
 
 						if(jtag_trans_func==NULL){
 							jtag_write(MPSSE_BADCOMMAND_HEAD);
@@ -1450,8 +1570,47 @@ mpsse_idle_done:
 					}
 				}
 				#endif
+				/* 高速块级 C Bit-Bang (LSB-first Mode 0, jtag_delay_value <= 1):
+				 * 覆盖 USE_HWSPI=0、0x84 回环或引脚方向未走 SPI 时的整包字节传输，消除逐字节状态机与函数指针开销 */
+				if (jtag_delay_value <= 1 && (m_cmd & CF_LSB) &&
+				    ((m_cmd & CF_WTDI) ? ((m_cmd & CF_WCLK_F) != 0) : ((m_cmd & CF_RCLK_F) == 0))) {
+					int rem = m_len + 1;
+					int chunk = rem;
+					if (m_cmd & CF_WTDI) {
+						int avail = req_size - rp;
+						if (chunk > avail) chunk = avail;
+					}
+					if ((m_cmd & CF_RTDO) && chunk > (int)sizeof(jtag_bulk_rx_buf)) {
+						chunk = (int)sizeof(jtag_bulk_rx_buf);
+					} else if (!(m_cmd & CF_WTDI) && chunk > (int)sizeof(jtag_bulk_rx_buf)) {
+						chunk = (int)sizeof(jtag_bulk_rx_buf);
+					}
+					if (chunk >= 1) {
+						const uint8_t *tx_ptr = (m_cmd & CF_WTDI) ? &req[rp] : NULL;
+						uint8_t *rx_ptr = (m_cmd & CF_RTDO) ? jtag_bulk_rx_buf : NULL;
+						jtag_bb_bulk_lsb0_c(tx_ptr, rx_ptr, (uint32_t)chunk, (m_ctrl & CTRL_LOOPBACK) != 0, tck_fast_nops);
+						if (m_cmd & CF_WTDI) {
+							rp += chunk;
+						}
+						if (m_cmd & CF_RTDO) {
+							jtag_write_bulk(jtag_bulk_rx_buf, chunk);
+						}
+#if (FTDI_DEV != FT232H)
+						extern void cdc_uart_poll(uint8_t busid);
+						cdc_uart_poll(0);
+#endif
+						if (chunk >= rem) {
+							m_len = 0;
+							m_state = MPSSE_IDLE;
+						} else {
+							m_len -= chunk;
+						}
+						break;
+					}
+				}
 				{
-					u8 wdata = 0xff;
+					/* 纯读命令保持当前 TDI 锁存电平，避免低速/短包回退时强制改写 TDI 或导致回环读值不一致 */
+					u8 wdata = (TDI_PORT->OUTDR & TDI_MASK) ? 0xFFU : 0x00U;
 					u8 rdata;
 					if(m_cmd&CF_WTDI){
 						wdata = req[rp++];
@@ -1488,7 +1647,7 @@ mpsse_idle_done:
 			{
 				MPSSE_DEBUG("M_TB\n");
 				uint16_t bcnt = m_len+1;
-				u8 wdata = 0xff;
+				u8 wdata = (TDI_PORT->OUTDR & TDI_MASK) ? 0xFFU : 0x00U;
 				u8 rdata;
 				if(m_cmd&CF_WTDI)//如果需要写入,则获取当前数据
 				{ 

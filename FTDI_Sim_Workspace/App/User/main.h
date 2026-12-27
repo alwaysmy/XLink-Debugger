@@ -78,7 +78,13 @@ typedef struct
 #define UARTCH7 ((volatile UART_REGS*) 0x40001C00)
 
 /******************************************************************************/
-#define SYSCLK_FREQ  144000000
+#if defined(OC_TEST_MHZ) && (OC_TEST_MHZ != 0)
+#define SYSCLK_FREQ  ((uint32_t)(OC_TEST_MHZ) * 1000000U)
+#elif defined(JTAG_SPI_STRICT_FREQ) && (JTAG_SPI_STRICT_FREQ == 1)
+#define SYSCLK_FREQ  120000000U
+#else
+#define SYSCLK_FREQ  144000000U
+#endif
 #define AHBCLK_FREQ  SYSCLK_FREQ
 #define APB1CLK_FREQ AHBCLK_FREQ
 #define APB2CLK_FREQ AHBCLK_FREQ

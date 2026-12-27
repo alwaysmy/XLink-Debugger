@@ -47,7 +47,7 @@
 - **Step 1b（MPSSE 流式解析器 + GPIO 参考执行器 + 合成门禁）**：补齐 `0x84` 环回、完整读写边沿分派、`0x86` 分频、`0x9C/9D` 参数消费、ADBUS4 (`PB0`) 读写、独立于 `MPSSE_IDLE` 的 Latency Timer（以首字节入队时间计）；主机脚本跑通 OUT/IN 边界（509/510/511/512/513/1024 B、ZLP、跨包 opcode/len、非法指令、65536 B、无 `0x87`、500 ms 停读恢复）。
 - **Step 2（GPIO 模式真实工具回归）**：用纯 GPIO 参考执行器跑通 Vivado 识别/烧录/VIO/ILA 与 Efinity，先 100% 排除 USB/协议/状态机层问题；若暴露 `CherryUSB` 底层问题则单独沉淀补丁准备提 PR。
 - **Step 3a（SPI1 + DMA1_CH2/CH3 混合提速与 5 项回归）**：
-  - 明确 144 MHz 分频策略（`/2=72, /4=36, /8=18, /16=9 MHz`）：**默认向下取整不超过请求频率**（不可将 30 MHz 映射到 36 MHz），并分别记录请求/实际频率；超过 65535 B 时分段保持连续；先启 RX CH2 再启 TX CH3，纯写排空 RX 防 OVR，纯读发 dummy TX 且保持 TDI 锁存；DMA TC 后等 `TXE=1 && BSY=0` 再切回 GPIO。
+  - 明确分频策略：默认 144 MHz 主频采用**就近档位**（`/2=72, /4=36, /8=18, /16=9 MHz`，压榨吞吐，例如 30 MHz 请求映射到 `/4=36 MHz`、15 MHz 映射到 `/8=18 MHz`）；如需面向长线、带 245 电平缓冲器或慢速目标板严格不超频，可在 `App/build_options.cmake` 中开启 `JTAG_SPI_STRICT_FREQ=ON`（非超频时自动切至 120 MHz 主频，精确命中 `30 / 15 / 7.5 / 3.75 / 1.875 MHz` 且严格 `<= req_hz`）。超过 65535 B 时分段保持连续；先启 RX CH2 再启 TX CH3，纯写排空 RX 防 OVR，纯读发 dummy TX 且保持 TDI 锁存；DMA TC 后等 `TXE=1 && BSY=0` 再切回 GPIO。
   - 门禁：GPIO 与 SPI 输出逐位一致、逻辑分析仪确认无切线毛刺，通过 Vivado 识别/烧录/VIO/ILA (>=10 min)/Efinity 5 项回归。
 - **Step 3b（USART2 PA2/PA3 自环 → 双通道并发压测）**：修复 `cdc_uart.c` 负数 `memcpy` 与 IDLE/DMA 并发消费，先在 `J103` Pin 9/10 (`PA2 <-> PA3`) 自环跑通 9600~3 Mbps 双向零误码，再进行 Ch A ILA + Ch B 串口满载并发压测。
 - **Step B（Bootloader 独立闭环，可在 Step 1a 后并行）**：锁紧 Bootloader Link.ld 到 20 KB、迁移 `BKP_DRx` 一次性进 BL 标志、EP0 状态阶段完成后在主循环执行复位、补齐 IAP 地址上界检查与镜像完整性校验（断电可恢复）。

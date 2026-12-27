@@ -12,7 +12,7 @@
 - CMake >= 3.16 + Ninja（或 MinGW Make）
 - WCH OpenOCD（随 MRS3 附带）与 WCH-LinkE
 
-### 默认构建（FT2232H，USB High-Speed，144 MHz，无附加 `MI_02`）
+### 默认构建（FT2232H + WinUSB CMSIS-DAP v2，USB High-Speed，144 MHz）
 
 ```powershell
 cd FTDI_Sim_Workspace
@@ -35,11 +35,13 @@ cmake --build App/build -j 8
 | 选项名 | 定义文件 | 可选值 | 默认值 | 说明 |
 |---|---|---|---|---|
 | `FTDI_DEV` | `App/build_options.cmake` | `FT2232H` / `FT232H` | `FT2232H` | 切换双通道 FT2232H（`PID_6010`）或单通道 FT232H（`PID_6014`） |
-| `FTDI_EXTRA_INTF` | `App/build_options.cmake` | `NONE` / `HID` / `WINUSB` | `NONE` | 在 `MI_00`/`MI_01` 后追加 `MI_02`（`EP5 0x85/0x05`）：`HID`（64 B Vendor HID, CMSIS-DAP v1, SN `20260405H1`）；`WINUSB`（Bulk + MS OS 2.0 BOS + CMSIS-DAP v2 GUID `{CDB3B5AD-293B-4663-AA36-1AAE46463776}`, SN `20260405W1`），Windows 10 免驱 |
+| `BOARD_PROFILE` | `App/build_options.cmake` | `PMODMASTER` / `A7_CH32V305` / `SPI1_USART3` | `PMODMASTER` | 选择板级引脚与串口映射：`PMODMASTER` (`SPI1`+`USART2`)、`A7_CH32V305` (`SPI3`+`UART7`)、`SPI1_USART3` (`CH32V305 QFN28`, `SPI1` CPU 轮询 + `USART3` DMA，自动关闭 LED) |
+| `FTDI_EXTRA_INTF` | `App/build_options.cmake` | `NONE` / `HID` / `WINUSB` | `WINUSB` | 在 `MI_00`/`MI_01` 后追加 `MI_02`（`EP5 0x85/0x05`）：`HID`（64 B Vendor HID, CMSIS-DAP v1）；`WINUSB`（Bulk + MS OS 2.0 BOS + CMSIS-DAP v2），Windows 10 免驱 |
 | `FTDI_FORCE_USB_FS` | `App/build_options.cmake` | `OFF` / `ON` | `OFF` | 强制 USBHS PHY 工作在 **Full-Speed (12 Mbps, 64 B MPS)** 模式，用于回退兼容或 GD32 全速基线对比 |
-| `USE_HWSPI` | `App/build_options.cmake` | `ON` / `OFF` | `ON` | `ON` 启用 SPI1+DMA 硬件 JTAG 加速（最高 36 MHz）；`OFF` 退回纯 GPIO Bit-Bang |
+| `USE_HWSPI` | `App/build_options.cmake` | `ON` / `OFF` | `ON` | `ON` 启用硬件 SPI JTAG 加速（最高 36 MHz）；`OFF` 退回纯 GPIO Bit-Bang（可移植块级 C 优化版） |
+| `JTAG_SPI_STRICT_FREQ` | `App/build_options.cmake` | `OFF` / `ON` | `OFF` | `OFF` 默认 144 MHz 主频就近向上靠挡（如 30 MHz→36 MHz 压榨吞吐）；`ON` 非超频时自动切至 120 MHz 主频且严格不超频（精确命中 30/15/7.5/3.75/1.875 MHz，适合带 245 缓冲器/长线/慢速目标板） |
 | `OC_TEST_MHZ` | `App/build_options.cmake` | `0` / `168` / `192` / `216` | `0` | 可选 PLL2 超频测试挡位（`0` 为默认 144 MHz 生产主频） |
-| `DEBUGPRINT_ENABLE` | `App/build_options.cmake` | `OFF` / `ON` | `OFF` | `ON` 开启 USART3 (`PB10`) 调试日志输出；生产保持 `OFF` |
+| `DEBUGPRINT_ENABLE` | `App/build_options.cmake` | `OFF` / `ON` | `OFF` | `ON` 开启调试日志输出（默认走 WCH SDI Print，关闭 SDI Print 时走 USART3 `PB10`）；生产保持 `OFF` |
 | `FTDI_UID_SERIAL` | `App/build_options.cmake` | `ON` / `OFF` | `ON` | 基于 CH32 96-bit 硬件 UID 自动派生唯一 USB & EEPROM 序列号（自动重算 CRC16），多台同插零冲突 |
 | `BOOTLOADER_BTN_ENABLE` | `App/build_options.cmake` & `Bootloader/build_options.cmake` | `OFF` / `ON` | `OFF` | 是否启用物理 Bootloader 触发按键（默认 `PA8`，生产默认关闭，推荐使用免驱上位机软触发） |
 | `TARGET_NRST_ENABLE` | `App/build_options.cmake` | `OFF` / `ON` | `OFF` | 启用目标板硬件复位输出 `nRST`（默认 `PB0`，映射至 MPSSE `ADBUS4`，可在 `App/User/board_cfg.h` 修改引脚） |

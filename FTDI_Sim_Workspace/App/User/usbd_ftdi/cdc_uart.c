@@ -10,9 +10,16 @@
  * FT2232H Channel B (UART):
  *   - PMODMASTER (默认): USART2 PA2(TX)/PA3(RX), DMA1_Channel7(TX)/DMA1_Channel6(RX)
  *   - BOARD_A7_CH32V305: UART7  PC2(TX)/PC3(RX), DMA2_Channel8(TX)/DMA2_Channel9(RX)
+ *   - BOARD_SPI1_USART3: USART3 PB10(TX)/PB11(RX), DMA1_Channel2(TX)/DMA1_Channel3(RX)
+ *                        (DMA1_Ch2/3 专供 USART3，SPI1 侧自动启用 JTAG_SPI_NO_DMA 轮询)
  * 4 槽 USB IN 环形队列 + ISR 连续续发设计：主循环 cdc_uart_poll() 负责 TX/RX DMA 与装包，
  * cdc_bulk_in_cb() 在 USBHS ISR 中直接续发已就绪槽位，临界区使用可嵌套 IRQ 保存/恢复。
  */
+#if defined(BOARD_SPI1_USART3) && defined(DEBUGPRINT_ENABLE) && (DEBUGPRINT_ENABLE == 1) && \
+    (!defined(SDI_PRINT) || (SDI_PRINT != SDI_PR_OPEN)) && (DEBUG == DEBUG_UART3)
+#error "BOARD_SPI1_USART3 Channel B uses USART3 (PB10/PB11), which conflicts with UART3 DEBUGPRINT_ENABLE (use SDI_PRINT or disable DEBUGPRINT_ENABLE)"
+#endif
+
 #if defined(BOARD_A7_CH32V305)
 #define XLINK_UART             UART7
 #define XLINK_UART_RCC_APB1    RCC_APB1Periph_UART7
@@ -26,6 +33,19 @@
 #define XLINK_UART_TX_DMA_DONE()  ((DMA2_EXTEN->INTFR & 0x00000002U) != 0U)
 #define XLINK_UART_TX_DMA_CLR()   do { DMA2_EXTEN->INTFCR = 0x0000000FU; } while (0)
 #define XLINK_UART_ALL_DMA_CLR()  do { DMA2_EXTEN->INTFCR = 0x000000FFU; } while (0)
+#elif defined(BOARD_SPI1_USART3)
+#define XLINK_UART             USART3
+#define XLINK_UART_RCC_APB1    RCC_APB1Periph_USART3
+#define XLINK_UART_GPIO_RCC    RCC_APB2Periph_GPIOB
+#define XLINK_UART_GPIO_PORT   GPIOB
+#define XLINK_UART_TX_PIN      GPIO_Pin_10
+#define XLINK_UART_RX_PIN      GPIO_Pin_11
+#define XLINK_UART_DMA_RCC     RCC_AHBPeriph_DMA1
+#define XLINK_UART_RX_DMA_CH   DMA1_Channel3
+#define XLINK_UART_TX_DMA_CH   DMA1_Channel2
+#define XLINK_UART_TX_DMA_DONE()  ((DMA1->INTFR & DMA1_FLAG_TC2) != 0U)
+#define XLINK_UART_TX_DMA_CLR()   do { DMA1->INTFCR = DMA1_IT_GL2; } while (0)
+#define XLINK_UART_ALL_DMA_CLR()  do { DMA1->INTFCR = DMA1_IT_GL2 | DMA1_IT_GL3; } while (0)
 #else
 #define XLINK_UART             USART2
 #define XLINK_UART_RCC_APB1    RCC_APB1Periph_USART2
@@ -104,6 +124,7 @@ static void usart2_apply_config(void)
 
 	uint32_t brr = (clocks.PCLK1_Frequency + (baud / 2U)) / baud;
 	if (brr < 16U) brr = 16U;
+	if (brr > 0xFFFFU) brr = 0xFFFFU;
 	XLINK_UART->BRR = (uint16_t)brr;
 
 	uint16_t ctlr1 = USART_Mode_Tx | USART_Mode_Rx;

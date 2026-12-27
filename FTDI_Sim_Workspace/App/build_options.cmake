@@ -13,9 +13,13 @@ set_property(CACHE FTDI_DEV PROPERTY STRINGS FT2232H FT232H)
 # 1b. FT2232H 对换 Port A / Port B：OFF (默认 Port A=JTAG/MPSSE, Port B=UART) | ON (Port A=UART, Port B=JTAG/MPSSE)
 option(FTDI_SWAP_PORT_AB "Swap FT2232H Port A (JTAG/MPSSE) and Port B (UART)" OFF)
 
-# 1c. 目标板级配置：PMODMASTER (CH32V307, SPI1 JTAG + USART2 UART) | A7_CH32V305 (CH32V305GBU6, SPI3 JTAG + UART7 PC2/PC3)
-set(BOARD_PROFILE "PMODMASTER" CACHE STRING "Target board profile: PMODMASTER | A7_CH32V305")
-set_property(CACHE BOARD_PROFILE PROPERTY STRINGS PMODMASTER A7_CH32V305)
+# 1c. 目标板级配置：
+#     PMODMASTER  - CH32V307, SPI1(PA4-7) JTAG + USART2(PA2/PA3) UART
+#     A7_CH32V305 - CH32V305GBU6, SPI3(PC10-12/PD2) JTAG + UART7(PC2/PC3) UART
+#     SPI1_USART3 - [历史板卡兼容] CH32V305GBU6 QFN28, SPI1(PA4-7) JTAG + USART3(PB10/PB11) UART
+#                   (因硬件复用 DMA1_Ch2/3，通过条件编译 JTAG_SPI_NO_DMA=1 隔离兼容，不影响主线；后续新板请避免 SPI1+USART3 组合)
+set(BOARD_PROFILE "PMODMASTER" CACHE STRING "Target board profile: PMODMASTER | A7_CH32V305 | SPI1_USART3")
+set_property(CACHE BOARD_PROFILE PROPERTY STRINGS PMODMASTER A7_CH32V305 SPI1_USART3)
 
 # 2. FT2232H 附加第 3 个复合 USB 接口 (MI_02, EP5 0x85/0x05)：
 #    NONE   - 标准双通道 FT2232H
@@ -30,8 +34,11 @@ option(SWD_SPI_DUAL_WIRE "Enable dual-wire SWD (PB15 MOSI + 330R~470R + PB14 MIS
 # 3. 强制 USBHS PHY 工作在 Full-Speed (12 Mbps, 64B MPS) 模式：OFF | ON
 option(FTDI_FORCE_USB_FS "Force USB Full-Speed (12 Mbps, 64B MPS) on USBHS PHY" OFF)
 
-# 4. 硬件 SPI1+DMA JTAG 加速开关：ON (启用，最高 36 MHz) | OFF (退回纯 GPIO Bit-Bang)
-option(USE_HWSPI "Enable hardware SPI1+DMA JTAG acceleration" ON)
+# 4. 硬件 SPI+DMA JTAG 加速开关：ON (启用，最高 36 MHz) | OFF (退回纯 GPIO Bit-Bang)
+option(USE_HWSPI "Enable hardware SPI+DMA JTAG acceleration" ON)
+
+# 4b. 硬件 SPI 分频严格不超频模式：OFF (默认 144 MHz 主频就近靠挡，30MHz->36MHz 压榨吞吐) | ON (非超频时自动切至 120 MHz 主频，严格 <= 请求频率且精确命中 30/15/7.5/3.75/1.875 MHz，适合带 245 缓冲器/长线/慢速目标板)
+option(JTAG_SPI_STRICT_FREQ "Run at 120 MHz (when OC_TEST_MHZ=0) and never exceed requested JTAG TCK frequency in hardware SPI prescaler" OFF)
 
 # 5. 可选 PLL2 超频测试主频 (MHz)：0 (默认 144 MHz 生产主频) | 168 | 192 | 216
 set(OC_TEST_MHZ "0" CACHE STRING "Optional MCU overclock frequency in MHz (0=144MHz default, 168, 192, 216)")
@@ -83,8 +90,18 @@ else()
     add_compile_definitions(USE_HWSPI=0)
 endif()
 
-if(NOT OC_TEST_MHZ STREQUAL "0")
+if(JTAG_SPI_STRICT_FREQ)
+    add_compile_definitions(JTAG_SPI_STRICT_FREQ=1)
+else()
+    add_compile_definitions(JTAG_SPI_STRICT_FREQ=0)
+endif()
+
+if(OC_TEST_MHZ STREQUAL "0")
+    # Default production clock (144 MHz, or 120 MHz when JTAG_SPI_STRICT_FREQ=ON)
+elseif(OC_TEST_MHZ STREQUAL "168" OR OC_TEST_MHZ STREQUAL "192" OR OC_TEST_MHZ STREQUAL "216")
     add_compile_definitions(OC_TEST_MHZ=${OC_TEST_MHZ})
+else()
+    message(FATAL_ERROR "Invalid OC_TEST_MHZ='${OC_TEST_MHZ}'. Expected 0, 168, 192, or 216.")
 endif()
 
 if(DEBUGPRINT_ENABLE)
@@ -103,6 +120,26 @@ if(BOOTLOADER_BTN_ENABLE)
     add_compile_definitions(BOOTLOADER_BTN_ENABLE=1)
 else()
     add_compile_definitions(BOOTLOADER_BTN_ENABLE=0)
+endif()
+
+if(BOARD_PROFILE STREQUAL "PMODMASTER")
+    add_compile_definitions(BOARD_PMODMASTER=1)
+elseif(BOARD_PROFILE STREQUAL "A7_CH32V305")
+    add_compile_definitions(BOARD_A7_CH32V305=1)
+elseif(BOARD_PROFILE STREQUAL "SPI1_USART3")
+    add_compile_definitions(BOARD_SPI1_USART3=1)
+    if(LED_STATUS_ENABLE)
+        message(STATUS "BOARD_PROFILE=SPI1_USART3 has no LED connected; overriding LED_STATUS_ENABLE=OFF")
+        set(LED_STATUS_ENABLE OFF)
+    endif()
+    if(TARGET_NRST_ENABLE)
+        message(FATAL_ERROR "BOARD_PROFILE=SPI1_USART3 (CH32V305 QFN28) does not expose PB0; TARGET_NRST_ENABLE=ON is unsupported.")
+    endif()
+    if(TARGET_VREF_ENABLE)
+        message(FATAL_ERROR "BOARD_PROFILE=SPI1_USART3 (CH32V305 QFN28) does not expose PB1; TARGET_VREF_ENABLE=ON is unsupported.")
+    endif()
+else()
+    message(FATAL_ERROR "Invalid BOARD_PROFILE='${BOARD_PROFILE}'. Expected PMODMASTER, A7_CH32V305, or SPI1_USART3.")
 endif()
 
 if(TARGET_NRST_ENABLE)
@@ -135,12 +172,4 @@ else()
     add_compile_definitions(FTDI_SWAP_PORT_AB=0)
 endif()
 
-if(BOARD_PROFILE STREQUAL "PMODMASTER")
-    add_compile_definitions(BOARD_PMODMASTER=1)
-elseif(BOARD_PROFILE STREQUAL "A7_CH32V305")
-    add_compile_definitions(BOARD_A7_CH32V305=1)
-else()
-    message(FATAL_ERROR "Invalid BOARD_PROFILE='${BOARD_PROFILE}'. Expected PMODMASTER or A7_CH32V305.")
-endif()
-
-message(STATUS "XLink Build Config: BOARD=${BOARD_PROFILE}, FTDI_DEV=${FTDI_DEV}, SWAP_AB=${FTDI_SWAP_PORT_AB}, FTDI_EXTRA_INTF=${FTDI_EXTRA_INTF}, SWD_DUAL_WIRE=${SWD_SPI_DUAL_WIRE}, FTDI_FORCE_USB_FS=${FTDI_FORCE_USB_FS}, USE_HWSPI=${USE_HWSPI}, OC_TEST_MHZ=${OC_TEST_MHZ}, UID_SN=${FTDI_UID_SERIAL}, BTN=${BOOTLOADER_BTN_ENABLE}, NRST=${TARGET_NRST_ENABLE}, VREF=${TARGET_VREF_ENABLE}, DEBUG=${DEBUGPRINT_ENABLE}")
+message(STATUS "XLink Build Config: BOARD=${BOARD_PROFILE}, FTDI_DEV=${FTDI_DEV}, SWAP_AB=${FTDI_SWAP_PORT_AB}, FTDI_EXTRA_INTF=${FTDI_EXTRA_INTF}, SWD_DUAL_WIRE=${SWD_SPI_DUAL_WIRE}, FTDI_FORCE_USB_FS=${FTDI_FORCE_USB_FS}, USE_HWSPI=${USE_HWSPI}, SPI_STRICT_FREQ=${JTAG_SPI_STRICT_FREQ}, OC_TEST_MHZ=${OC_TEST_MHZ}, UID_SN=${FTDI_UID_SERIAL}, BTN=${BOOTLOADER_BTN_ENABLE}, NRST=${TARGET_NRST_ENABLE}, VREF=${TARGET_VREF_ENABLE}, DEBUG=${DEBUGPRINT_ENABLE}")

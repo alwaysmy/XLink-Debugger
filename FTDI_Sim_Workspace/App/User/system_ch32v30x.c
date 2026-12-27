@@ -22,8 +22,11 @@
 //#define SYSCLK_FREQ_56MHz_HSE  56000000
 //#define SYSCLK_FREQ_72MHz_HSE  72000000
 // #define SYSCLK_FREQ_96MHz_HSE  96000000
-//#define SYSCLK_FREQ_120MHz_HSE  120000000
+#if defined(JTAG_SPI_STRICT_FREQ) && (JTAG_SPI_STRICT_FREQ == 1) && !defined(OC_TEST_MHZ)
+#define SYSCLK_FREQ_120MHz_HSE  120000000
+#else
 #define SYSCLK_FREQ_144MHz_HSE  144000000
+#endif
 //#define SYSCLK_FREQ_HSI    HSI_VALUE
 //#define SYSCLK_FREQ_48MHz_HSI  48000000
 //#define SYSCLK_FREQ_56MHz_HSI  56000000
@@ -656,8 +659,8 @@ static void SetSysClockTo120_HSE(void)
     RCC->CFGR0 |= (uint32_t)RCC_HPRE_DIV1;
     /* PCLK2 = HCLK */
     RCC->CFGR0 |= (uint32_t)RCC_PPRE2_DIV1;
-    /* PCLK1 = HCLK */
-    RCC->CFGR0 |= (uint32_t)RCC_PPRE1_DIV2;
+    /* PCLK1 = HCLK (与 144 MHz 模式及 main.h APB1CLK_FREQ 一致，保证 SPI1/2/3 与串口分频基频统一为 120 MHz) */
+    RCC->CFGR0 |= (uint32_t)RCC_PPRE1_DIV1;
 
     /*  PLL configuration: PLLCLK = HSE * 15 = 120 MHz */
     RCC->CFGR0 &= (uint32_t)((uint32_t)~(RCC_PLLSRC | RCC_PLLXTPRE |
@@ -753,7 +756,7 @@ static void SetSysClockTo144_HSE(void)
     RCC->CFGR0 |= (uint32_t)(RCC_PLLSRC_HSE | RCC_PLLXTPRE_HSE | RCC_PLLMULL18_EXTEN);
     SystemCoreClock = 216000000U;
   #else
-    RCC->CFGR0 |= (uint32_t)(RCC_PLLSRC_HSE | RCC_PLLXTPRE_HSE | RCC_PLLMULL18_EXTEN);
+    #error "Unsupported OC_TEST_MHZ (expected 168, 192, or 216)"
   #endif
 #elif defined(CH32V30x_D8)
         RCC->CFGR0 |= (uint32_t)(RCC_PLLSRC_HSE | RCC_PLLXTPRE_HSE | RCC_PLLMULL18);

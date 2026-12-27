@@ -64,8 +64,8 @@ FTDI MPSSE 的单条字节移位指令（如 `0x19` 写 TDI、`0x39` 读写 TDI/
 2. **首包解析**：第一个 512 B OUT 包到达时，状态机依次消耗 `[cmd, len_l, len_h]`（3 字节），进入 `MPSSE_TRANSMIT_BYTES`，剩余 `avail = req_size - rp`（通常 509 字节）。
 3. **零拷贝直通 DMA**：
    - 计算本次切片长度 `chunk = min(rem, avail)`（纯读命令无 OUT 载荷时上限为 `sizeof(spi_rx_buf) = 512`）。
-   - 当满足 Mode 0 硬件加速条件（`spi1_hw_ready && chunk >= 4 && !loopback`）时，直接将 USB OUT 接收缓冲区指针 `&req[rp]` 作为 **DMA1_Ch3 (SPI1_TX)** 的源地址传入 `spi1_dma_burst()`，**无任何中间 `memcpy`**。
-   - 若指令包含 `CF_RTDO`（读 TDO），同步启动 **DMA1_Ch2 (SPI1_RX)** 写入 512 B `spi_rx_buf`，随后通过 `jtag_write_bulk()` 切分插入每 512 B 包头的 2 字节状态字，推入双缓冲 IN 队列 (`jtag_resp_buf[2][1024]`)。
+   - 当满足 Mode 0 硬件加速条件（`spi1_hw_ready && chunk >= 4 && !loopback`）时，直接将 USB OUT 接收缓冲区指针 `&req[rp]` 作为硬件 SPI TX 源地址传入 `spi1_dma_burst()`（`PMODMASTER` 走 **DMA1_Ch3/Ch2**、`A7_CH32V305` 走 **SPI3 + DMA2_Ch2/Ch1**、`SPI1_USART3` 兼容板型因 `USART3` 占用 `DMA1_Ch2/3` 而自动切换 CPU 轮询），**无任何中间 `memcpy`**。
+   - 若指令包含 `CF_RTDO`（读 TDO），同步接收至 512 B `spi_rx_buf`，随后通过 `jtag_write_bulk()` 切分插入每 512 B 包头的 2 字节状态字，推入双缓冲 IN 队列 (`jtag_resp_buf[2][1024]`)。
 4. **续包无缝衔接**：当前 OUT 包消费完毕（`rp == req_size`）但 `m_len > 0` 时，`mpsse_execute()` 保持 `m_state = MPSSE_TRANSMIT_BYTES` 返回，重新触发下一次 USB OUT 接收；下一个 512 B 包到来后直接从 `rp = 0` 继续执行下一个 512 B DMA Burst，直至 `chunk >= rem` 归零并回到 `MPSSE_IDLE`。
 
 ### 3.2 时钟挡位与“向上靠挡”策略
@@ -82,6 +82,10 @@ CH32V307 在默认 144 MHz 主频下，APB2 = 144 MHz，SPI1 支持 `/2, /4, /8,
 | `0.375 ~ 0.75 MHz` | `PCLK / 256` | **562.5 kHz** | SPI1 DMA |
 | `< 375 kHz` | — | 软件延时精确拟合 | GPIO Bit-Bang |
 
+> **严格不超频选项 (`JTAG_SPI_STRICT_FREQ=ON`)**：若目标板串联 245 电平缓冲器、走线较长或对时钟上限敏感，可在 `App/build_options.cmake` 开启 `JTAG_SPI_STRICT_FREQ=ON`。非超频 (`OC_TEST_MHZ=0`) 时系统主频自动切换至 **120 MHz**（`HCLK = PCLK1 = PCLK2 = 120 MHz`，USBHS PHY 仍由外部 8 MHz HSE 独立 PLL 锁定 480 MHz，不受主频变化影响），`spi1_update_prescaler()` 严格满足 `实际 SPI TCK <= req_hz` 且精确命中标称档位（30 MHz→`120/4 = 30.0 MHz`，15 MHz→`120/8 = 15.0 MHz`，7.5 MHz→`7.5 MHz`，3.75 MHz→`3.75 MHz`，1.875 MHz→`1.875 MHz`，低于 `468.75 kHz` 时自动回退 GPIO Bit-Bang）。
+>
+> **可移植块级 C Bit-Bang 加速**：当 `USE_HWSPI=OFF`、启用 `0x84` 回环或回退 GPIO 移位时，LSB-first Mode 0 字节传输走 `jtag_bb_bulk_lsb0_c()`（`-O2` + 8-bit 展开 + 同端口 32-bit `BSHR` 原子写 TCK/TDI），在 `A7_CH32V305` (`XC7A35T`, 144 MHz) 实测 `0x19` 纯写达 **16.88 Mbps**、`0x39` 读写达 **8.63 Mbps**（较早期逐字节 C 基线 ~2.49 Mbps 提速 6.8×，并已全面替代旧汇编实现，同时可直接移植至 GD32 `GPIO_BOP`）。
+>
 > **可选超频测试桩**：`system_ch32v30x.c` 内置了 `#ifdef OC_TEST_MHZ`（168 / 192 / 216 MHz，基于 PLL2）的条件编译开关，默认未定义（零影响），仅用于评估不同系统主频下的硬件极限。
 
 ### 3.3 实测吞吐瓶颈分析（为何 36 MHz SPI1 实测为 25.52 Mbps？）
