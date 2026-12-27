@@ -822,10 +822,10 @@ static void spi1_dma_burst(const uint8_t *tx_buf, uint8_t *rx_buf, uint16_t len,
 		extern void cdc_uart_poll(uint8_t busid);
 #endif
 #else
-	if (len <= 16U && spi1_prescaler <= SPI_BaudRatePrescaler_16) {
+	if (len <= 16U && eff_psc <= SPI_BaudRatePrescaler_16) {
 #endif
 		if (rx_buf != NULL) {
-			if (len >= 2U && len <= 8U && spi1_prescaler <= SPI_BaudRatePrescaler_4) {
+			if (len >= 2U && len <= 8U && eff_psc <= SPI_BaudRatePrescaler_4) {
 				/* 36 MHz 短包 2 帧在途背靠背流水线（4B 仅 ~0.89 us），直接写 PFIC 屏蔽 USBHS 防 RX OVR；
 				 * 加有界超时并在异常超时时立即经统一出口恢复中断、复位 SPI 并填 0xFF 防静默脏数据 */
 				uint32_t tmo;

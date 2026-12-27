@@ -504,8 +504,11 @@ static void jtag_out_start(uint8_t busid)
 	}
 }
 
+static volatile uint32_t g_jtag_buf_gen = 0U;
+
 static void jtag_init(void)
 {
+	g_jtag_buf_gen++;
 	jtag_req_size = 0;
 	jtag_out_rx_idx = 0;
 	jtag_out_rd_idx = 0;
@@ -691,7 +694,7 @@ void jtag_handle(void)
 	}
 
 	uint32_t len;
-	uint32_t session_gen;
+	uint32_t buf_gen;
 	ftdi_usb_irq_lock();
 	if (ftdi_jtag_ctrl_pending()) {
 		ftdi_usb_irq_unlock();
@@ -713,7 +716,7 @@ void jtag_handle(void)
 		return;
 	}
 	len = jtag_out_len[idx];
-	session_gen = g_usb_session_gen;
+	buf_gen = g_jtag_buf_gen;
 	ftdi_usb_irq_unlock();
 
 	dbg_cnt_handle++;
@@ -722,9 +725,9 @@ void jtag_handle(void)
 		mpsse_execute(jtag_req_buf[idx], (int)len);
 	}
 
-	/* 释放当前缓冲并原子检查是否需立即发起下一次 USB OUT 接收（跨 USB Bus Reset 时不破坏新会话槽位） */
+	/* 释放当前缓冲并原子检查是否需立即发起下一次 USB OUT 接收（仅跨 jtag_init 重建时跳过，Suspend/Resume 不触发重复执行） */
 	ftdi_usb_irq_lock();
-	if (g_usb_session_gen == session_gen) {
+	if (g_jtag_buf_gen == buf_gen) {
 		jtag_out_len[idx] = 0;
 		jtag_out_rd_idx = (uint8_t)(idx ^ 1U);
 		jtag_out_full[idx] = 0;
@@ -1612,15 +1615,11 @@ void ftdi_notify_handler(uint8_t busid, uint8_t event, void *arg)
 						ftdevs[0].timeout = time_ms + 1U;
 					}
 				} else if (ep == JTAG_OUT_EP) {
-					/* usbd_ep_clear_stall() 已将 RX 端点恢复为 ACK|DATA0；若两槽均满则腾出非消费槽位并重新挂读 */
-					if (!jtag_out_armed && jtag_out_full[jtag_out_rx_idx]) {
-						uint8_t safe_idx = (uint8_t)(jtag_out_rd_idx ^ 1U);
-						jtag_out_rx_idx = safe_idx;
-						jtag_out_full[safe_idx] = 0;
-						jtag_out_len[safe_idx] = 0;
-					}
+					/* usbd_ep_clear_stall() 已恢复端点状态；仅在存在空闲槽时重新挂读，双槽均满时保持背压避免隐式丢包 */
 					jtag_out_armed = 0;
-					jtag_out_start(busid);
+					if (!jtag_out_full[jtag_out_rx_idx]) {
+						jtag_out_start(busid);
+					}
 				}
 			}
 			break;

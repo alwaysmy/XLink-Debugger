@@ -44,13 +44,21 @@ class FtdiSession:
         self.timeout_ms = timeout_ms
         self.init_mpsse()
 
+    def _chk(self, rc: int, op: str):
+        if rc != FT_OK:
+            raise RuntimeError(f"{op} failed: rc={rc}")
+
     def init_mpsse(self, latency_ms: int = 2):
-        assert ftd2xx.FT_SetTimeouts(self.h, self.timeout_ms, self.timeout_ms) == FT_OK
-        assert ftd2xx.FT_ResetDevice(self.h) == FT_OK
-        assert ftd2xx.FT_SetLatencyTimer(self.h, ctypes.c_ubyte(latency_ms)) == FT_OK
-        assert ftd2xx.FT_SetBitMode(self.h, ctypes.c_ubyte(0x00), ctypes.c_ubyte(0x00)) == FT_OK
-        assert ftd2xx.FT_SetBitMode(self.h, ctypes.c_ubyte(0x00), ctypes.c_ubyte(0x02)) == FT_OK
-        assert ftd2xx.FT_Purge(self.h, ctypes.c_uint32(3)) == FT_OK
+        self._chk(ftd2xx.FT_SetTimeouts(self.h, self.timeout_ms, self.timeout_ms), "FT_SetTimeouts")
+        self._chk(ftd2xx.FT_ResetDevice(self.h), "FT_ResetDevice")
+        self._chk(ftd2xx.FT_SetLatencyTimer(self.h, ctypes.c_ubyte(latency_ms)), "FT_SetLatencyTimer")
+        self._chk(ftd2xx.FT_SetBitMode(self.h, ctypes.c_ubyte(0x00), ctypes.c_ubyte(0x00)), "FT_SetBitMode(reset)")
+        self._chk(ftd2xx.FT_SetBitMode(self.h, ctypes.c_ubyte(0x00), ctypes.c_ubyte(0x02)), "FT_SetBitMode(MPSSE)")
+        self._chk(ftd2xx.FT_Purge(self.h, ctypes.c_uint32(3)), "FT_Purge")
+
+    def lock_tap_tlr(self):
+        """Force TMS=1 and clock 6 cycles to lock any attached JTAG target in Test-Logic-Reset."""
+        self.write(bytes([0x80, 0x08, 0x0B, 0x4B, 0x05, 0x7F]))
 
     def write(self, data: bytes):
         w = ctypes.c_uint32(0)
@@ -257,69 +265,85 @@ def jtag_bypass_prbs(ft: FtdiSession, n_taps: int, n_bytes: int, seed: int = 123
 
 def t05_jtag_real_target_sweep(ft: FtdiSession, ber_kb: int = 32):
     ft.write(bytes([0x85]))  # loopback OFF
+    ft.lock_tap_tlr()
     ft.set_tck_mhz(6.0)
     base_ids = jtag_read_idcodes(ft)
-    assert len(base_ids) >= 1, "No JTAG TAP detected at 6 MHz"
+    if len(base_ids) < 1:
+        raise AssertionError("No JTAG TAP detected at 6 MHz")
     n_taps = len(base_ids)
 
-    freqs = [1, 3, 6, 10, 12, 15, 20, 24, 30]
+    # Distinct FTDI divisors: div=29,9,4,2,1,0 -> 1,3,6,10,15,30 MHz requested
+    freqs = [1, 3, 6, 10, 15, 30]
     passed_freqs = []
-    for f in freqs:
-        ft.set_tck_mhz(f)
-        ids = jtag_read_idcodes(ft)
-        assert ids == base_ids, f"IDCODE mismatch at {f} MHz: got {[hex(x) for x in ids]} != {[hex(x) for x in base_ids]}"
-        jtag_bypass_prbs(ft, n_taps, 512, seed=100 + f)
-        passed_freqs.append(f)
+    try:
+        for f in freqs:
+            ft.set_tck_mhz(f)
+            ids = jtag_read_idcodes(ft)
+            if ids != base_ids:
+                raise AssertionError(f"IDCODE mismatch at req={f} MHz: got {[hex(x) for x in ids]} != {[hex(x) for x in base_ids]}")
+            jtag_bypass_prbs(ft, n_taps, 512, seed=100 + f)
+            passed_freqs.append(f)
 
-    # 30 MHz sustained IDCODE (200x) + BYPASS PRBS BER stress
-    ft.set_tck_mhz(30.0)
-    for i in range(200):
-        ids = jtag_read_idcodes(ft)
-        assert ids == base_ids, f"30 MHz IDCODE iter {i} mismatch: {[hex(x) for x in ids]}"
-    chunks = max(1, ber_kb // 4)
-    for c in range(chunks):
-        jtag_bypass_prbs(ft, n_taps, 4096, seed=9000 + c)
+        # 30 MHz requested sustained IDCODE (200x) + real HW-SPI BYPASS PRBS BER & throughput
+        ft.set_tck_mhz(30.0)
+        for i in range(200):
+            ids = jtag_read_idcodes(ft)
+            if ids != base_ids:
+                raise AssertionError(f"req=30 MHz IDCODE iter {i} mismatch: {[hex(x) for x in ids]}")
+        chunks = max(1, ber_kb // 4)
+        t_ber = time.perf_counter()
+        for c in range(chunks):
+            jtag_bypass_prbs(ft, n_taps, 4096, seed=9000 + c)
+        dt_ber = time.perf_counter() - t_ber
+        ber_kibs = (chunks * 4096) / 1024.0 / dt_ber
+    finally:
+        ft.lock_tap_tlr()
 
     total_bits = chunks * 4096 * 8
     id_str = ",".join(f"0x{x:08X}" for x in base_ids)
-    return f"TAPs=[{id_str}] sweep {passed_freqs[0]}..{passed_freqs[-1]}MHz OK + 200x IDCODE + 0/{total_bits} bit errs @ 30MHz"
+    return f"TAPs=[{id_str}] sweep {passed_freqs[0]}..{passed_freqs[-1]}MHz(req) OK + 200x IDCODE + 0/{total_bits} bit errs @ req=30MHz ({ber_kibs:.1f} KiB/s HW-BYPASS)"
 
 
 def t06_mpsse_throughput_stress(ft: FtdiSession, stress_kb: int = 512):
+    ft.lock_tap_tlr()  # Keep attached target safely in TLR while loopback toggles TCK/TDI
     ft.set_tck_mhz(30.0)
-    ft.write(bytes([0x84]))  # loopback ON
+    ft.write(bytes([0x84]))  # internal SW loopback ON (tests USB+MPSSE path, bypasses HW SPI)
     chunk = 4096
     n_chunks = max(1, stress_kb * 1024 // chunk)
     rng = random.Random(42)
     pattern = bytes(rng.getrandbits(8) for _ in range(chunk))
 
-    # 1. 0x19 TX-only sustained throughput
-    tx_cmd = bytes([0x19, (chunk - 1) & 0xFF, ((chunk - 1) >> 8) & 0xFF]) + pattern
-    t0 = time.perf_counter()
-    for _ in range(n_chunks):
-        ft.write(tx_cmd)
-    # Barrier sync
-    assert ft.xfer(bytes([0xAA, 0x87]), 2) == b"\xFA\xAA"
-    t_tx = time.perf_counter() - t0
-    tx_kibs = (n_chunks * chunk) / 1024.0 / t_tx
-    tx_mbps = (n_chunks * chunk * 8) / 1e6 / t_tx
+    try:
+        # 1. 0x19 TX-only sustained throughput
+        tx_cmd = bytes([0x19, (chunk - 1) & 0xFF, ((chunk - 1) >> 8) & 0xFF]) + pattern
+        t0 = time.perf_counter()
+        for _ in range(n_chunks):
+            ft.write(tx_cmd)
+        if ft.xfer(bytes([0xAA, 0x87]), 2) != b"\xFA\xAA":
+            raise AssertionError("0x19 post-stress 0xAA sync failed")
+        t_tx = time.perf_counter() - t0
+        tx_kibs = (n_chunks * chunk) / 1024.0 / t_tx
+        tx_mbps = (n_chunks * chunk * 8) / 1e6 / t_tx
 
-    # 2. 0x39 Loopback RW sustained integrity & throughput
-    rw_cmd = bytes([0x39, (chunk - 1) & 0xFF, ((chunk - 1) >> 8) & 0xFF]) + pattern + bytes([0x87])
-    t0 = time.perf_counter()
-    for i in range(n_chunks):
-        got = ft.xfer(rw_cmd, chunk)
-        if got != pattern:
-            diffs = [(k, hex(pattern[k]), hex(got[k])) for k in range(chunk) if pattern[k] != got[k]]
-            raise AssertionError(f"0x39 stress chunk {i} mismatch ({len(diffs)}B, first4={diffs[:4]})")
-    t_rw = time.perf_counter() - t0
-    rw_kibs = (n_chunks * chunk) / 1024.0 / t_rw
-    rw_mbps = (n_chunks * chunk * 8) / 1e6 / t_rw
+        # 2. 0x39 Loopback RW sustained integrity & throughput
+        rw_cmd = bytes([0x39, (chunk - 1) & 0xFF, ((chunk - 1) >> 8) & 0xFF]) + pattern + bytes([0x87])
+        t0 = time.perf_counter()
+        for i in range(n_chunks):
+            got = ft.xfer(rw_cmd, chunk)
+            if got != pattern:
+                diffs = [(k, hex(pattern[k]), hex(got[k])) for k in range(chunk) if pattern[k] != got[k]]
+                raise AssertionError(f"0x39 stress chunk {i} mismatch ({len(diffs)}B, first4={diffs[:4]})")
+        t_rw = time.perf_counter() - t0
+        rw_kibs = (n_chunks * chunk) / 1024.0 / t_rw
+        rw_mbps = (n_chunks * chunk * 8) / 1e6 / t_rw
+    finally:
+        ft.write(bytes([0x85]))
+        ft.lock_tap_tlr()
 
-    ft.write(bytes([0x85]))
     spi_tmo = ft.read_ee(0x5A14)
-    assert spi_tmo == 0, f"Post-stress SPI_TMO={spi_tmo}"
-    return f"{stress_kb}KB: 0x19 TX={tx_kibs:.1f} KiB/s ({tx_mbps:.2f} Mbps), 0x39 RW={rw_kibs:.1f} KiB/s ({rw_mbps:.2f} Mbps), 0 err"
+    if spi_tmo != 0:
+        raise AssertionError(f"Post-stress SPI_TMO={spi_tmo}")
+    return f"{stress_kb}KB(SW-loopback): 0x19 TX={tx_kibs:.1f} KiB/s ({tx_mbps:.2f} Mbps), 0x39 RW={rw_kibs:.1f} KiB/s ({rw_mbps:.2f} Mbps), 0 err"
 
 
 def t07_swd_dap_stress(dap_uid: str, cycles: int = 5):
@@ -334,24 +358,29 @@ def t07_swd_dap_stress(dap_uid: str, cycles: int = 5):
         ) as session:
             target = session.target
             cpuid = target.read32(0xE000ED00)
-            assert (cpuid >> 24) == 0x41, f"Unexpected CPUID=0x{cpuid:08X}"
-            # Read 16KB of Flash 4 times per session and verify identical SHA-256
+            if (cpuid >> 24) != 0x41:
+                raise AssertionError(f"Unexpected CPUID=0x{cpuid:08X}")
             for _ in range(4):
                 blob = bytes(target.read_memory_block8(0x08000000, 4096))
+                if len(blob) != 4096:
+                    raise AssertionError(f"SWD short Flash read: {len(blob)}B")
                 h = hashlib.sha256(blob).hexdigest()
                 if ref_hash is None:
                     ref_hash = h
-                else:
-                    assert h == ref_hash, f"SWD Flash readback mismatch on cycle {c}"
-    return f"UID={dap_uid} CPUID=0x{cpuid:08X} {cycles}x session + {cycles*4}x4KB Flash CRC={ref_hash[:12]} PASS"
+                elif h != ref_hash:
+                    raise AssertionError(f"SWD Flash readback mismatch on cycle {c}")
+    return f"UID={dap_uid} CPUID=0x{cpuid:08X} {cycles}x session + {cycles*4}x4KB Flash SHA256={ref_hash[:12]} PASS"
 
 
 def t08_concurrent_jtag_swd(ft: FtdiSession, dap_uid: str, duration_s: float = 10.0):
     from pyocd.core.helpers import ConnectHelper
 
     ft.write(bytes([0x85]))
+    ft.lock_tap_tlr()
     ft.set_tck_mhz(30.0)
     base_ids = jtag_read_idcodes(ft)
+    if len(base_ids) < 1:
+        raise AssertionError("No JTAG TAP detected before concurrent test")
     n_taps = len(base_ids)
 
     stop_evt = threading.Event()
@@ -363,13 +392,19 @@ def t08_concurrent_jtag_swd(ft: FtdiSession, dap_uid: str, duration_s: float = 1
             seed = 777
             while not stop_evt.is_set():
                 ids = jtag_read_idcodes(ft)
-                assert ids == base_ids, f"Concurrent JTAG IDCODE mismatch: {ids}"
+                if ids != base_ids:
+                    raise AssertionError(f"Concurrent JTAG IDCODE mismatch: {ids}")
                 jtag_bypass_prbs(ft, n_taps, 1024, seed=seed)
                 seed += 1
                 stats["jtag_ops"] += 1
         except Exception as e:
             errors.append(f"JTAG: {e}")
             stop_evt.set()
+        finally:
+            try:
+                ft.lock_tap_tlr()
+            except Exception:
+                pass
 
     def swd_worker():
         try:
@@ -379,10 +414,14 @@ def t08_concurrent_jtag_swd(ft: FtdiSession, dap_uid: str, duration_s: float = 1
             ) as session:
                 target = session.target
                 ref = target.read32(0xE000ED00)
+                ref_flash = hashlib.sha256(bytes(target.read_memory_block8(0x08000000, 1024))).hexdigest()
                 while not stop_evt.is_set():
                     v = target.read32(0xE000ED00)
-                    assert v == ref, f"Concurrent SWD CPUID mismatch: 0x{v:08X} != 0x{ref:08X}"
-                    _ = target.read_memory_block8(0x08000000, 1024)
+                    if v != ref:
+                        raise AssertionError(f"Concurrent SWD CPUID mismatch: 0x{v:08X} != 0x{ref:08X}")
+                    blob = bytes(target.read_memory_block8(0x08000000, 1024))
+                    if len(blob) != 1024 or hashlib.sha256(blob).hexdigest() != ref_flash:
+                        raise AssertionError("Concurrent SWD 1KB Flash readback mismatch")
                     stats["swd_ops"] += 1
         except Exception as e:
             errors.append(f"SWD: {e}")
@@ -396,9 +435,13 @@ def t08_concurrent_jtag_swd(ft: FtdiSession, dap_uid: str, duration_s: float = 1
     stop_evt.set()
     t1.join(timeout=15)
     t2.join(timeout=15)
-    assert not errors, f"Concurrent errors: {errors}"
-    assert stats["jtag_ops"] > 0 and stats["swd_ops"] > 0, f"Starvation detected: {stats}"
-    return f"{duration_s:.0f}s concurrent: JTAG={stats['jtag_ops']} ops (IDCODE+1KB BYPASS@30MHz), SWD={stats['swd_ops']} ops, 0 err"
+    if t1.is_alive() or t2.is_alive():
+        raise AssertionError(f"Concurrent worker hung (jtag_alive={t1.is_alive()}, swd_alive={t2.is_alive()})")
+    if errors:
+        raise AssertionError(f"Concurrent errors: {errors}")
+    if stats["jtag_ops"] <= 0 or stats["swd_ops"] <= 0:
+        raise AssertionError(f"Starvation detected: {stats}")
+    return f"{duration_s:.0f}s concurrent: JTAG={stats['jtag_ops']} ops (IDCODE+1KB BYPASS@req=30MHz), SWD={stats['swd_ops']} ops (verified), 0 err"
 
 
 def main():
