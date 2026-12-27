@@ -785,3 +785,23 @@
   - **实机故障注入自愈闭环**：向运行中的 `1549C1A` 注入 USBHS 停帧（`FRAME_NO` 停于 `0x2200`）后不触碰 USB 线缆与调试器，6 s 内看门狗完成名义 `3.0 s` 停帧判定 → 写跨复位取证寄存器 `BKP_DR3/4/5`（首轮注入后实读 `0x40006C0C`: `DR3=0x0001` 次数, `DR4=0x2200` 冻结帧号, `DR5=0x0021` `SUSPEND|MIS_ST`）→ `usb_dc_deinit(0)` 等待名义 `60 ms` → `NVIC_SystemReset()` → Windows 自动重枚举 `1549C1A`（`USB=HS`）；自愈后立即执行 OpenOCD SWD `nRST` 回归（`AFTER_CONNECT_RESET: 0x04000000`, `AFTER_HW_SRST: 0x04000000`）**全通**。
   - **双板同步升级**：`A7_CH32V305`（`19E80DA`）同步经免驱 `XLinkStudio --flash` 升级 `App/build_a7`（`22,948 B`），校验与 `USB=HS` 枚举全通。
   - **二期已知改进项**：`GPT-6.3 Astra (low)` 独立审计识别出 RAM `s_win_hits` 无法跨系统复位生效、MPSSE 超时后需中止返回错误等改进项，已登记于 `docs/USBHS_PHY_FREEZE_INVESTIGATION.md` §7.2。
+
+
+#### 21.6.7 全功能回归/压测套件建设、三板基线摸底与软件时序优化逐项实测（2026-12-27）
+- **新增统一回归套件**：`tests/run_full_regression.py`（覆盖 `T01` EEPROM/扩展诊断、`T02` MPSSE 全指令矩阵、`T03` USB MPS 边界与 Latency Timer、`T04` 20× 中途 Purge/Reset 恢复、`T05` 1–30 MHz 真实目标板 IDCODE 扫频 + 200× IDCODE + 30 MHz BYPASS PRBS 误码率压测、`T06` `0x19`/`0x39` 持续吞吐与完整性压测、`T07` CMSIS-DAP v2 SWD 会话重连 + 20×4 KB Flash 读回校验、`T08` JTAG+SWD 并发压测）。
+  - 注：首版 `T02` 曾在回环测试中将 `TMS` 拉低（`0x6B 0x03 0x00`），导致挂接的高云 FPGA TAP 脱离 TLR 状态；现已修正为全程保持 `TMS=1`（`0x4B 0x05 0x7F` + `0x6B 0x03 0x7F`），断电重启高云板后全量 8/8 回归通过。
+- **三板在线基线结果**：
+
+| 板卡 / 序列号 | 平台 / 目标链 | 回归结果 | 实测关键指标 |
+|---|---|---|---|
+| `19E80DA` | CH32V305 (`A7_CH32V305`, USB HS) + Artix-7 (`0x0362D093`) | **6/6 PASS** (`1.51 s`) | T05 30 MHz BYPASS `0 / 524,288` 误码；T06 `0x19` `1548.7 KiB/s` (`12.69 Mbps`)、`0x39` `1620.6 KiB/s` (`13.28 Mbps`)，0 err |
+| `1549C1A` / `XL1549C1W` | CH32V307 (`PMODMASTER`, USB HS) + 高云 (`0x0001281B`) + GD32 SWD | **8/8 PASS** (`28.99 s`) | T05 `0 / 262,144` 误码；T06 `0x19` `1777.2 KiB/s` (`14.56 Mbps`)、`0x39` `1565.7 KiB/s` (`12.83 Mbps`)；T07 20×4 KB Flash CRC `275118a729f0`；T08 6 s 并发（JTAG 7653 ops + SWD 256 ops）0 err |
+| `71CCCBA` / `GD71CCCBW` | GD32F350G8 (USB FS) + Zynq-7020 (`0x23727093` + `0x4BA00477`) + GD32 SWD | T01–T05、T07 **PASS**；T06/T08 暴露 FIFO 并发瓶颈 | T05 30 MHz BYPASS `0 / 262,144` 误码；T06 `0x19` `927.0 KiB/s` (`7.59 Mbps`)、`0x39` `495.7 KiB/s` (`4.06 Mbps`)，持续 4 KB `0x39` 偶发单 32-bit 4 B word 错位；T07 20×4 KB Flash CRC `d09cc89bb968`；T08 并发出现短包/位错 |
+
+- **软件优化与排查项逐一实测结论（GD32F350 + Zynq-7020）**：
+
+| 试验项 | 设计思路 | 实测现象 | 结论与处置 |
+|---|---|---|---|
+| **1. `JTAG_SPI_RX_HALF_SPEED`**（读写分离时钟） | `0x19` 纯写保持 30 MHz 满速；带读指令（如 `0x39`）自动将 SPI 分频降一挡（30→15 MHz）以换取 2× TDO 建立时间余量 | **T01–T05 全 PASS**：1..30 MHz 扫频 + 200× IDCODE + 30 MHz 下 64 KB（`524,288 bits`）BYPASS PRBS **0 误码** | **可行，已保留为默认 `OFF` 的 CMake 可选项**（CH32/GD32 双端同步），待电平转换器上板后开启对比复测 |
+| **2. `JTAG_SPI_RX_CPHA1_HIGH_SPEED`**（SPI Mode 1 延迟采样） | 尝试在高速带读时切 `CPHA=1` 推迟半周期采样 MISO(TDO) | **T05 FAIL**：BYPASS PRBS `2022/4096`（≈50%）位错 | **不可行，已彻底移除**。标准 MCU SPI 切 `CPHA=1` 会同步将 MOSI(TDI) 推出沿移至 TCK 上升沿，直接与目标板上升沿采样 TDI 冲突（仅纯读 `0x28`/`0x20` 理论可行，不适用于双向 `0x39`） |
+| **3. 关闭 GD32 OUT 双缓冲**（尝试规避 DWC2 单口 FIFO 冲突） | 针对 GD32F350 1.25 KB 单口 DWC2 USBFS FIFO SRAM 并发读写冲突，在 `usbd_ftdi.c` 禁用 OUT 双缓冲 | T06 `0x39` 压测 0 错，但 `0x19` 写入吞吐由 `927 KiB/s` 降至 `492 KiB/s`（-47%），且无法解决 T08 JTAG↔DAP 跨接口 FIFO 冲突 | **暂不合入主线，已回退**；登记为 GD32 独立专项后续评估（如 FIFO 划分、按需降速或 EP1/EP5 仲裁） |
