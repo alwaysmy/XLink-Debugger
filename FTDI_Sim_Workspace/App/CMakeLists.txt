@@ -66,12 +66,14 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/build_options.cmake")
 add_compile_options(-fmacro-prefix-map=${CMAKE_SOURCE_DIR}=..)
 
 
+set(COMMON_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../common")
+
 set(SRC_FILES 
 "${CMAKE_CURRENT_SOURCE_DIR}/third_party/CherryUSB/port/ch32/ch32hs/usb_dc_usbhs.c"
 "${CMAKE_CURRENT_SOURCE_DIR}/third_party/CherryUSB/core/usbd_core.c"
 "${CMAKE_CURRENT_SOURCE_DIR}/User/usbd_ftdi/cdc_uart.c"
 "${CMAKE_CURRENT_SOURCE_DIR}/User/usbd_ftdi/cherryusb_port.c"
-"${CMAKE_CURRENT_SOURCE_DIR}/User/usbd_ftdi/ftdi_eeprom.c"
+"${COMMON_DIR}/usbd_ftdi/ftdi_eeprom.c"
 "${CMAKE_CURRENT_SOURCE_DIR}/User/usbd_ftdi/ftdi_mpsse.c"
 "${CMAKE_CURRENT_SOURCE_DIR}/User/usbd_ftdi/usbd_ftdi.c"
 "${CMAKE_CURRENT_SOURCE_DIR}/User/cherryrb/chry_ringbuffer.c"
@@ -116,12 +118,12 @@ if(FTDI_EXTRA_INTF STREQUAL "HID")
     list(APPEND SRC_FILES "${CMAKE_CURRENT_SOURCE_DIR}/third_party/CherryUSB/class/hid/usbd_hid.c")
 elseif(FTDI_EXTRA_INTF STREQUAL "WINUSB")
     list(APPEND SRC_FILES
-        "${CMAKE_CURRENT_SOURCE_DIR}/User/dap/dap_core.c"
+        "${COMMON_DIR}/dap/dap_core.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/User/dap/dap_phy_ch32v30x.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/User/dap/dap_transport_usb.c"
     )
 endif()
-set(CMAKE_C_FLAGS " -march=rv32imacxw -mabi=ilp32 -msmall-data-limit=8 -msave-restore -fmax-errors=20 -Os -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections -fno-common -Wunused -Wuninitialized -g -I\"${CMAKE_CURRENT_SOURCE_DIR}/Debug\" -I\"${CMAKE_CURRENT_SOURCE_DIR}/Core\" -I\"${CMAKE_CURRENT_SOURCE_DIR}/User\" -I\"${CMAKE_CURRENT_SOURCE_DIR}/User/dap\" -I\"${CMAKE_CURRENT_SOURCE_DIR}/Peripheral/inc\" -I\"${CMAKE_CURRENT_SOURCE_DIR}/third_party/CherryUSB/core\" -I\"${CMAKE_CURRENT_SOURCE_DIR}/third_party/CherryUSB/common\" -I\"${CMAKE_CURRENT_SOURCE_DIR}/third_party/CherryUSB/class/cdc\" -I\"${CMAKE_CURRENT_SOURCE_DIR}/third_party/CherryUSB/class/hid\" -I\"${CMAKE_CURRENT_SOURCE_DIR}/User/usbd_ftdi\" -std=gnu11")
+set(CMAKE_C_FLAGS " -march=rv32imacxw -mabi=ilp32 -msmall-data-limit=8 -msave-restore -fmax-errors=20 -Os -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections -fno-common -Wunused -Wuninitialized -g -I\"${CMAKE_CURRENT_SOURCE_DIR}/Debug\" -I\"${CMAKE_CURRENT_SOURCE_DIR}/Core\" -I\"${CMAKE_CURRENT_SOURCE_DIR}/User\" -I\"${CMAKE_CURRENT_SOURCE_DIR}/User/dap\" -I\"${COMMON_DIR}/dap\" -I\"${CMAKE_CURRENT_SOURCE_DIR}/Peripheral/inc\" -I\"${CMAKE_CURRENT_SOURCE_DIR}/third_party/CherryUSB/core\" -I\"${CMAKE_CURRENT_SOURCE_DIR}/third_party/CherryUSB/common\" -I\"${CMAKE_CURRENT_SOURCE_DIR}/third_party/CherryUSB/class/cdc\" -I\"${CMAKE_CURRENT_SOURCE_DIR}/third_party/CherryUSB/class/hid\" -I\"${CMAKE_CURRENT_SOURCE_DIR}/User/usbd_ftdi\" -I\"${COMMON_DIR}/usbd_ftdi\" -std=gnu11")
 set(CMAKE_CXX_FLAGS " -march=rv32imacxw -mabi=ilp32 -msmall-data-limit=8 -msave-restore -fmax-errors=20 -Os -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections -fno-common -Wunused -Wuninitialized -g -std=gnu++11 -fabi-version=0")
 set(CMAKE_ASM_FLAGS " -march=rv32imacxw -mabi=ilp32 -msmall-data-limit=8 -msave-restore -fmax-errors=20 -Os -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections -fno-common -Wunused -Wuninitialized -g -I\"${CMAKE_CURRENT_SOURCE_DIR}/Startup\" -x assembler-with-cpp -D__ASSEMBLY__ ")
 

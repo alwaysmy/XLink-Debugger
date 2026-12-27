@@ -50,38 +50,39 @@ static inline void set_tck(int val)
 }
 //C语言版模拟IO操作TODO:先放这里
 
-//ftdi mpsse中，传输数据一定是字节，对于bit传输，长度不会超过8，这里暂时不修改
-#define USE_C_JTAG 1
-#if (USE_C_JTAG==1)
 /* 提前声明控制标志，供内部回环 (0x84/0x85) 使用 */
 static int m_ctrl = CTRL_DIV5;
 
-u8 jtag_trans_lsb_0_c(u8 data, u16 bcnt, u16 delay);
-u8 jtag_trans_lsb_1_c(u8 data, u16 bcnt, u16 delay);
-u8 jtag_trans_msb_0_c(u8 data, u16 bcnt, u16 delay);
-u8 jtag_trans_msb_1_c(u8 data, u16 bcnt, u16 delay);
-u8 jtag_trans_tms_0_c(u8 data, u16 bcnt, u16 delay);
-u8 jtag_trans_tms_1_c(u8 data, u16 bcnt, u16 delay);
+u8 jtag_trans_lsb_0_c(u8 data, u16 bcnt, u32 delay);
+u8 jtag_trans_lsb_1_c(u8 data, u16 bcnt, u32 delay);
+u8 jtag_trans_msb_0_c(u8 data, u16 bcnt, u32 delay);
+u8 jtag_trans_msb_1_c(u8 data, u16 bcnt, u32 delay);
+u8 jtag_trans_tms_0_c(u8 data, u16 bcnt, u32 delay);
+u8 jtag_trans_tms_1_c(u8 data, u16 bcnt, u32 delay);
 
-static inline void jtag_half_delay(u16 delay)
+static inline __attribute__((always_inline)) void jtag_half_delay(u32 delay)
 {
-    if (delay > 1) {
-        for (volatile u32 d = 1; d < delay; d++) {
-            asm volatile ("nop");
-        }
+    if (delay > 1U) {
+        u32 d = delay - 1U;
+        do {
+            asm volatile ("nop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop");
+        } while (--d);
     }
 }
 
 // LSB first, TCK starts at 0, write on falling (-ve), sample on rising (+ve)
-u8 jtag_trans_lsb_0_c(u8 data, u16 bcnt, u16 delay)
+__attribute__((optimize("O2")))
+u8 jtag_trans_lsb_0_c(u8 data, u16 bcnt, u32 delay)
 {
-    u8 rdata = 0;
-    u32 tdo_bit;
+    u32 rdata = 0;
+    u32 d = data;
+    u32 cnt = bcnt;
+    const int loopback = (m_ctrl & CTRL_LOOPBACK);
 
-    while(bcnt--) {
+    while (cnt--) {
         JTAG_PIN_CLR(TCK_PORT, TCK_MASK);
 
-        if(data & 0x01) {
+        if (d & 0x01U) {
             JTAG_PIN_SET(TDI_PORT, TDI_MASK);
         } else {
             JTAG_PIN_CLR(TDI_PORT, TDI_MASK);
@@ -89,38 +90,37 @@ u8 jtag_trans_lsb_0_c(u8 data, u16 bcnt, u16 delay)
 
         jtag_half_delay(delay);
 
-        if (m_ctrl & CTRL_LOOPBACK) {
-            tdo_bit = (data & 0x01);
-        } else {
-            tdo_bit = JTAG_PIN_IN(TDO_PORT, GPIO_TDO);
-        }
+        u32 tdo_bit = loopback ? (d & 0x01U) : JTAG_PIN_IN(TDO_PORT, GPIO_TDO);
 
         JTAG_PIN_SET(TCK_PORT, TCK_MASK);
 
         rdata >>= 1;
-        if(tdo_bit) {
-            rdata |= 0x80;
+        if (tdo_bit) {
+            rdata |= 0x80U;
         }
 
-        data >>= 1;
+        d >>= 1;
 
         jtag_half_delay(delay);
     }
 
     JTAG_PIN_CLR(TCK_PORT, TCK_MASK);
-    return rdata;
+    return (u8)rdata;
 }
 
 // LSB first, TCK starts at 1, write on rising (+ve), sample on falling (-ve)
-u8 jtag_trans_lsb_1_c(u8 data, u16 bcnt, u16 delay)
+__attribute__((optimize("O2")))
+u8 jtag_trans_lsb_1_c(u8 data, u16 bcnt, u32 delay)
 {
-    u8 rdata = 0;
-    u32 tdo_bit;
+    u32 rdata = 0;
+    u32 d = data;
+    u32 cnt = bcnt;
+    const int loopback = (m_ctrl & CTRL_LOOPBACK);
 
-    while(bcnt--) {
+    while (cnt--) {
         JTAG_PIN_SET(TCK_PORT, TCK_MASK);
 
-        if(data & 0x01) {
+        if (d & 0x01U) {
             JTAG_PIN_SET(TDI_PORT, TDI_MASK);
         } else {
             JTAG_PIN_CLR(TDI_PORT, TDI_MASK);
@@ -128,38 +128,37 @@ u8 jtag_trans_lsb_1_c(u8 data, u16 bcnt, u16 delay)
 
         jtag_half_delay(delay);
 
-        if (m_ctrl & CTRL_LOOPBACK) {
-            tdo_bit = (data & 0x01);
-        } else {
-            tdo_bit = JTAG_PIN_IN(TDO_PORT, GPIO_TDO);
-        }
+        u32 tdo_bit = loopback ? (d & 0x01U) : JTAG_PIN_IN(TDO_PORT, GPIO_TDO);
 
         JTAG_PIN_CLR(TCK_PORT, TCK_MASK);
 
         rdata >>= 1;
-        if(tdo_bit) {
-            rdata |= 0x80;
+        if (tdo_bit) {
+            rdata |= 0x80U;
         }
 
-        data >>= 1;
+        d >>= 1;
 
         jtag_half_delay(delay);
     }
 
     JTAG_PIN_SET(TCK_PORT, TCK_MASK);
-    return rdata;
+    return (u8)rdata;
 }
 
 // MSB first, TCK starts at 0, write on falling (-ve), sample on rising (+ve)
-u8 jtag_trans_msb_0_c(u8 data, u16 bcnt, u16 delay)
+__attribute__((optimize("O2")))
+u8 jtag_trans_msb_0_c(u8 data, u16 bcnt, u32 delay)
 {
-    u8 rdata = 0;
-    u32 tdo_bit;
+    u32 rdata = 0;
+    u32 d = data;
+    u32 cnt = bcnt;
+    const int loopback = (m_ctrl & CTRL_LOOPBACK);
 
-    while(bcnt--) {
+    while (cnt--) {
         JTAG_PIN_CLR(TCK_PORT, TCK_MASK);
 
-        if(data & 0x80) {
+        if (d & 0x80U) {
             JTAG_PIN_SET(TDI_PORT, TDI_MASK);
         } else {
             JTAG_PIN_CLR(TDI_PORT, TDI_MASK);
@@ -167,38 +166,37 @@ u8 jtag_trans_msb_0_c(u8 data, u16 bcnt, u16 delay)
 
         jtag_half_delay(delay);
 
-        if (m_ctrl & CTRL_LOOPBACK) {
-            tdo_bit = (data & 0x80) ? 1 : 0;
-        } else {
-            tdo_bit = JTAG_PIN_IN(TDO_PORT, GPIO_TDO);
-        }
+        u32 tdo_bit = loopback ? ((d & 0x80U) ? 1U : 0U) : JTAG_PIN_IN(TDO_PORT, GPIO_TDO);
 
         JTAG_PIN_SET(TCK_PORT, TCK_MASK);
 
         rdata <<= 1;
-        if(tdo_bit) {
-            rdata |= 0x01;
+        if (tdo_bit) {
+            rdata |= 0x01U;
         }
 
-        data <<= 1;
+        d <<= 1;
 
         jtag_half_delay(delay);
     }
 
     JTAG_PIN_CLR(TCK_PORT, TCK_MASK);
-    return rdata;
+    return (u8)rdata;
 }
 
 // MSB first, TCK starts at 1, write on rising (+ve), sample on falling (-ve)
-u8 jtag_trans_msb_1_c(u8 data, u16 bcnt, u16 delay)
+__attribute__((optimize("O2")))
+u8 jtag_trans_msb_1_c(u8 data, u16 bcnt, u32 delay)
 {
-    u8 rdata = 0;
-    u32 tdo_bit;
+    u32 rdata = 0;
+    u32 d = data;
+    u32 cnt = bcnt;
+    const int loopback = (m_ctrl & CTRL_LOOPBACK);
 
-    while(bcnt--) {
+    while (cnt--) {
         JTAG_PIN_SET(TCK_PORT, TCK_MASK);
 
-        if(data & 0x80) {
+        if (d & 0x80U) {
             JTAG_PIN_SET(TDI_PORT, TDI_MASK);
         } else {
             JTAG_PIN_CLR(TDI_PORT, TDI_MASK);
@@ -206,38 +204,37 @@ u8 jtag_trans_msb_1_c(u8 data, u16 bcnt, u16 delay)
 
         jtag_half_delay(delay);
 
-        if (m_ctrl & CTRL_LOOPBACK) {
-            tdo_bit = (data & 0x80) ? 1 : 0;
-        } else {
-            tdo_bit = JTAG_PIN_IN(TDO_PORT, GPIO_TDO);
-        }
+        u32 tdo_bit = loopback ? ((d & 0x80U) ? 1U : 0U) : JTAG_PIN_IN(TDO_PORT, GPIO_TDO);
 
         JTAG_PIN_CLR(TCK_PORT, TCK_MASK);
 
         rdata <<= 1;
-        if(tdo_bit) {
-            rdata |= 0x01;
+        if (tdo_bit) {
+            rdata |= 0x01U;
         }
 
-        data <<= 1;
+        d <<= 1;
 
         jtag_half_delay(delay);
     }
 
     JTAG_PIN_SET(TCK_PORT, TCK_MASK);
-    return rdata;
+    return (u8)rdata;
 }
 
 // TMS mode, TCK starts at 0, write on falling (-ve), sample on rising (+ve)
-u8 jtag_trans_tms_0_c(u8 data, u16 bcnt, u16 delay)
+__attribute__((optimize("O2")))
+u8 jtag_trans_tms_0_c(u8 data, u16 bcnt, u32 delay)
 {
-    u8 rdata = 0;
-    u32 tdo_bit;
+    u32 rdata = 0;
+    u32 d = data;
+    u32 cnt = bcnt;
+    const int loopback = (m_ctrl & CTRL_LOOPBACK);
 
-    while(bcnt--) {
+    while (cnt--) {
         JTAG_PIN_CLR(TCK_PORT, TCK_MASK);
 
-        if(data & 0x01) {
+        if (d & 0x01U) {
             JTAG_PIN_SET(TMS_PORT, TMS_MASK);
         } else {
             JTAG_PIN_CLR(TMS_PORT, TMS_MASK);
@@ -245,38 +242,37 @@ u8 jtag_trans_tms_0_c(u8 data, u16 bcnt, u16 delay)
 
         jtag_half_delay(delay);
 
-        if (m_ctrl & CTRL_LOOPBACK) {
-            tdo_bit = JTAG_PIN_OUT(TDI_PORT, TDI_MASK);
-        } else {
-            tdo_bit = JTAG_PIN_IN(TDO_PORT, GPIO_TDO);
-        }
+        u32 tdo_bit = loopback ? JTAG_PIN_OUT(TDI_PORT, TDI_MASK) : JTAG_PIN_IN(TDO_PORT, GPIO_TDO);
 
         JTAG_PIN_SET(TCK_PORT, TCK_MASK);
 
         rdata >>= 1;
-        if(tdo_bit) {
-            rdata |= 0x80;
+        if (tdo_bit) {
+            rdata |= 0x80U;
         }
 
-        data >>= 1;
+        d >>= 1;
 
         jtag_half_delay(delay);
     }
 
     JTAG_PIN_CLR(TCK_PORT, TCK_MASK);
-    return rdata;
+    return (u8)rdata;
 }
 
 // TMS mode, TCK starts at 1, write on rising (+ve), sample on falling (-ve)
-u8 jtag_trans_tms_1_c(u8 data, u16 bcnt, u16 delay)
+__attribute__((optimize("O2")))
+u8 jtag_trans_tms_1_c(u8 data, u16 bcnt, u32 delay)
 {
-    u8 rdata = 0;
-    u32 tdo_bit;
+    u32 rdata = 0;
+    u32 d = data;
+    u32 cnt = bcnt;
+    const int loopback = (m_ctrl & CTRL_LOOPBACK);
 
-    while(bcnt--) {
+    while (cnt--) {
         JTAG_PIN_SET(TCK_PORT, TCK_MASK);
 
-        if(data & 0x01) {
+        if (d & 0x01U) {
             JTAG_PIN_SET(TMS_PORT, TMS_MASK);
         } else {
             JTAG_PIN_CLR(TMS_PORT, TMS_MASK);
@@ -284,30 +280,152 @@ u8 jtag_trans_tms_1_c(u8 data, u16 bcnt, u16 delay)
 
         jtag_half_delay(delay);
 
-        if (m_ctrl & CTRL_LOOPBACK) {
-            tdo_bit = JTAG_PIN_OUT(TDI_PORT, TDI_MASK);
-        } else {
-            tdo_bit = JTAG_PIN_IN(TDO_PORT, GPIO_TDO);
-        }
+        u32 tdo_bit = loopback ? JTAG_PIN_OUT(TDI_PORT, TDI_MASK) : JTAG_PIN_IN(TDO_PORT, GPIO_TDO);
 
         JTAG_PIN_CLR(TCK_PORT, TCK_MASK);
 
         rdata >>= 1;
-        if(tdo_bit) {
-            rdata |= 0x80;
+        if (tdo_bit) {
+            rdata |= 0x80U;
         }
 
-        data >>= 1;
+        d >>= 1;
 
         jtag_half_delay(delay);
     }
 
     JTAG_PIN_SET(TCK_PORT, TCK_MASK);
-    return rdata;
+    return (u8)rdata;
 }
+
+/* 可移植高速块级 C Bit-Bang (LSB-first Mode 0: 下降沿写 TDI / 上升沿采 TDO)。
+ * GD32F350 上直接利用 GPIO_BOP 低16位置1 / 高16位清0 单条写同时清 TCK + 置/清 TDI。 */
+static uint8_t jtag_bulk_rx_buf[128];
+
+__attribute__((optimize("O2")))
+static void jtag_bb_bulk_lsb0_c(const u8 *tx, u8 *rx, u32 len, int loopback, u32 half_nops)
+{
+    const u32 tck1 = (u32)TCK_MASK;
+#ifdef BOARD_GD32F350G8
+    const u32 tdo_mask = (1U << GPIO_TDO);
+    const u32 tck0_tdi0 = ((u32)TCK_MASK << 16) | ((u32)TDI_MASK << 16);
+    const u32 tck0_tdi1 = ((u32)TCK_MASK << 16) | (u32)TDI_MASK;
+#define BB_FALL_SET_TDI(cond) do { GPIO_BOP(TCK_PORT) = (cond) ? tck0_tdi1 : tck0_tdi0; } while (0)
+#define BB_TCK_L()            do { GPIO_BC(TCK_PORT)  = tck1; } while (0)
+#define BB_TCK_H()            do { GPIO_BOP(TCK_PORT) = tck1; } while (0)
+#define BB_TDO_REG()          (GPIO_ISTAT(TDO_PORT))
+#define BB_TDI_OUT()          (GPIO_OCTL(TDI_PORT) & TDI_MASK)
 #else
-static int m_ctrl = CTRL_DIV5;
+    const u32 tdo_mask = (1U << GPIO_TDO);
+    const u32 tck0_tdi0 = ((u32)TCK_MASK << 16) | ((u32)TDI_MASK << 16);
+    const u32 tck0_tdi1 = ((u32)TCK_MASK << 16) | (u32)TDI_MASK;
+#define BB_FALL_SET_TDI(cond) do { TCK_PORT->BSHR = (cond) ? tck0_tdi1 : tck0_tdi0; } while (0)
+#define BB_TCK_L()            do { TCK_PORT->BCR  = tck1; } while (0)
+#define BB_TCK_H()            do { TCK_PORT->BSHR = tck1; } while (0)
+#define BB_TDO_REG()          (TDO_PORT->INDR)
+#define BB_TDI_OUT()          (TDI_PORT->OUTDR & TDI_MASK)
 #endif
+
+    if (half_nops == 0U) {
+        if (rx == NULL) {
+            for (u32 i = 0; i < len; i++) {
+                u32 d = tx ? tx[i] : 0xFFU;
+#define BB_W_BIT(m) do { BB_FALL_SET_TDI(d & (m)); asm volatile ("nop"); BB_TCK_H(); } while (0)
+                BB_W_BIT(0x01U); BB_W_BIT(0x02U); BB_W_BIT(0x04U); BB_W_BIT(0x08U);
+                BB_W_BIT(0x10U); BB_W_BIT(0x20U); BB_W_BIT(0x40U); BB_W_BIT(0x80U);
+#undef BB_W_BIT
+            }
+        } else if (tx == NULL) {
+            if (loopback) {
+                u8 lb_byte = BB_TDI_OUT() ? 0xFFU : 0x00U;
+                for (u32 i = 0; i < len; i++) {
+#define BB_RO_LB_BIT() do { BB_TCK_L(); asm volatile ("nop"); BB_TCK_H(); } while (0)
+                    BB_RO_LB_BIT(); BB_RO_LB_BIT(); BB_RO_LB_BIT(); BB_RO_LB_BIT();
+                    BB_RO_LB_BIT(); BB_RO_LB_BIT(); BB_RO_LB_BIT(); BB_RO_LB_BIT();
+#undef BB_RO_LB_BIT
+                    rx[i] = lb_byte;
+                }
+            } else {
+                for (u32 i = 0; i < len; i++) {
+                    u32 r = 0U;
+#define BB_RO_BIT(m) do { BB_TCK_L(); asm volatile ("nop\n\tnop"); u32 tdo = BB_TDO_REG(); BB_TCK_H(); if (tdo & tdo_mask) r |= (m); } while (0)
+                    BB_RO_BIT(0x01U); BB_RO_BIT(0x02U); BB_RO_BIT(0x04U); BB_RO_BIT(0x08U);
+                    BB_RO_BIT(0x10U); BB_RO_BIT(0x20U); BB_RO_BIT(0x40U); BB_RO_BIT(0x80U);
+#undef BB_RO_BIT
+                    rx[i] = (u8)r;
+                }
+            }
+        } else if (loopback) {
+            for (u32 i = 0; i < len; i++) {
+                u32 d = tx[i];
+#define BB_LB_BIT(m) do { BB_FALL_SET_TDI(d & (m)); asm volatile ("nop"); BB_TCK_H(); } while (0)
+                BB_LB_BIT(0x01U); BB_LB_BIT(0x02U); BB_LB_BIT(0x04U); BB_LB_BIT(0x08U);
+                BB_LB_BIT(0x10U); BB_LB_BIT(0x20U); BB_LB_BIT(0x40U); BB_LB_BIT(0x80U);
+#undef BB_LB_BIT
+                rx[i] = (u8)d;
+            }
+        } else {
+            for (u32 i = 0; i < len; i++) {
+                u32 d = tx[i];
+                u32 r = 0U;
+#define BB_RW_BIT(m) do { BB_FALL_SET_TDI(d & (m)); asm volatile ("nop\n\tnop"); u32 tdo = BB_TDO_REG(); BB_TCK_H(); if (tdo & tdo_mask) r |= (m); } while (0)
+                BB_RW_BIT(0x01U); BB_RW_BIT(0x02U); BB_RW_BIT(0x04U); BB_RW_BIT(0x08U);
+                BB_RW_BIT(0x10U); BB_RW_BIT(0x20U); BB_RW_BIT(0x40U); BB_RW_BIT(0x80U);
+#undef BB_RW_BIT
+                rx[i] = (u8)r;
+            }
+        }
+    } else {
+        if (rx == NULL) {
+            for (u32 i = 0; i < len; i++) {
+                u32 d = tx ? tx[i] : 0xFFU;
+                for (u32 b = 0; b < 8U; b++) {
+                    BB_FALL_SET_TDI(d & 1U);
+                    for (u32 n = 0; n < half_nops; n++) { asm volatile ("nop"); }
+                    BB_TCK_H();
+                    d >>= 1;
+                    for (u32 n = 0; n < half_nops; n++) { asm volatile ("nop"); }
+                }
+            }
+        } else if (tx == NULL) {
+            for (u32 i = 0; i < len; i++) {
+                u32 r = 0U;
+                for (u32 b = 0; b < 8U; b++) {
+                    BB_TCK_L();
+                    for (u32 n = 0; n < half_nops; n++) { asm volatile ("nop"); }
+                    u32 tdo = loopback ? BB_TDI_OUT() : (BB_TDO_REG() & tdo_mask);
+                    BB_TCK_H();
+                    r >>= 1;
+                    if (tdo) { r |= 0x80U; }
+                    for (u32 n = 0; n < half_nops; n++) { asm volatile ("nop"); }
+                }
+                rx[i] = (u8)r;
+            }
+        } else {
+            for (u32 i = 0; i < len; i++) {
+                u32 d = tx[i];
+                u32 r = 0U;
+                for (u32 b = 0; b < 8U; b++) {
+                    BB_FALL_SET_TDI(d & 1U);
+                    for (u32 n = 0; n < half_nops; n++) { asm volatile ("nop"); }
+                    u32 tdo = loopback ? (d & 1U) : (BB_TDO_REG() & tdo_mask);
+                    BB_TCK_H();
+                    r >>= 1;
+                    if (tdo) { r |= 0x80U; }
+                    d >>= 1;
+                    for (u32 n = 0; n < half_nops; n++) { asm volatile ("nop"); }
+                }
+                rx[i] = (u8)r;
+            }
+        }
+    }
+    BB_TCK_L();
+#undef BB_FALL_SET_TDI
+#undef BB_TCK_L
+#undef BB_TCK_H
+#undef BB_TDO_REG
+#undef BB_TDI_OUT
+}
 
 
 /* ADBUS / ACBUS 影子寄存器与未映射输入位兼容上拉掩码（满足 Vivado/Digilent 线缆在位检测，同时不破坏 0x80/0x82 真实输出回读） */
@@ -633,9 +751,9 @@ static int m_slen;
 static int m_div;
 static uint8_t m_buf[4];
 
-u8 (*jtag_trans_func)(u8 data, u16 bcnt, u16 delay);
+u8 (*jtag_trans_func)(u8 data, u16 bcnt, u32 delay);
 
-int jtag_delay_value = 0;
+u32 jtag_delay_value = 0;
 static void jtag_set_delay(int div);
 
 void mpsse_reset(void)
@@ -654,6 +772,15 @@ void mpsse_reset(void)
 	release_ext_mpsse_pins();
 	/* 同步 SPI0 分频档位到复位后的默认 6 MHz，避免残留上一会话频率 */
 	jtag_set_delay(m_div);
+}
+
+void mpsse_purge_tx(void)
+{
+	/* 仅清空未完成的 MPSSE 命令解析状态机，严格保留 m_div / m_ctrl / GPIO 方向与电平 */
+	m_state = MPSSE_IDLE;
+	m_cmd = 0;
+	m_len = 0;
+	m_slen = 0;
 }
 
 // freq = 6M/(1+div);
@@ -675,7 +802,7 @@ static uint8_t delay_30M[16] = {1, 1, 1, 1, 1, 2, 3, 4, 4, 5, 6, 7, 8, 8, 8, 9};
 
 #if (USE_HWSPI == 1) && defined(BOARD_GD32F350G8)
 /* GD32F350G8 SPI0 硬件加速: PA5=SCK(AF0), PA6=MISO(AF0), PA7=MOSI(AF0), APB2=SystemCoreClock */
-static uint8_t spi_rx_buf[128];
+#define spi_rx_buf            jtag_bulk_rx_buf
 static uint32_t spi1_prescaler = SPI_PSC_8;
 static uint8_t spi1_hw_ready = 1;
 static uint8_t tck_fast_nops = 4;
@@ -1016,11 +1143,13 @@ int mpsse_execute(uint8_t *req, int req_size)
 								/* 必须消耗 2 字节参数，防止后续命令流错位 */
 								m_state = MPSSE_RCV0;
 								break;
+#if defined(FTDI_ENABLE_MPSSE_CUSTOM_F0) && (FTDI_ENABLE_MPSSE_CUSTOM_F0 == 1)
 							case 0xF0:
 								/* 免驱带内管理指令 (5 字节魔术字: 版本查询 / 软触发进入 Bootloader) */
 								m_slen = 0;
 								m_state = MPSSE_CUSTOM_F0;
 								break;
+#endif
 							default:
 								jtag_write(MPSSE_BADCOMMAND_HEAD);
 								jtag_write(m_cmd);
@@ -1118,109 +1247,12 @@ int mpsse_execute(uint8_t *req, int req_size)
 							clk_neg_out = (m_cmd & CF_RCLK_F) ? 0 : 1;
 						}
 						if (m_cmd & CF_WTMS) {
-							if (clk_neg_out) {
-								#if (USE_C_JTAG==1)
-								jtag_trans_func = jtag_trans_tms_0_c;
-								#else
-								jtag_trans_func = jtag_trans_tms_0;
-								#endif
-							} else {
-								#if (USE_C_JTAG==1)
-								jtag_trans_func = jtag_trans_tms_1_c;
-								#else
-								jtag_trans_func = jtag_trans_tms_1;
-								#endif
-							}
+							jtag_trans_func = clk_neg_out ? jtag_trans_tms_0_c : jtag_trans_tms_1_c;
 						} else if (m_cmd & CF_LSB) {
-							if (clk_neg_out) {
-								#if (USE_C_JTAG==1)
-								jtag_trans_func = jtag_trans_lsb_0_c;
-								#else
-								jtag_trans_func = jtag_trans_lsb_0;
-								#endif
-							} else {
-								#if (USE_C_JTAG==1)
-								jtag_trans_func = jtag_trans_lsb_1_c;
-								#else
-								jtag_trans_func = jtag_trans_lsb_1;
-								#endif
-							}
+							jtag_trans_func = clk_neg_out ? jtag_trans_lsb_0_c : jtag_trans_lsb_1_c;
 						} else {
-							if (clk_neg_out) {
-								#if (USE_C_JTAG==1)
-								jtag_trans_func = jtag_trans_msb_0_c;
-								#else
-								jtag_trans_func = jtag_trans_msb_0;
-								#endif
-							} else {
-								#if (USE_C_JTAG==1)
-								jtag_trans_func = jtag_trans_msb_1_c;
-								#else
-								jtag_trans_func = jtag_trans_msb_1;
-								#endif
-							}
+							jtag_trans_func = clk_neg_out ? jtag_trans_msb_0_c : jtag_trans_msb_1_c;
 						}
-
-						// 新逻辑，直接switch，加强可读性//TODO:这个在Xilinx上不行
-						// switch (m_cmd) {
-						// 	// --- MSB First ---type==0x00
-						// 	// Group 1: Output on Positive Edge (Bit 0 = 0) -> jtag_trans_msb_1
-						// 	case MPSSE_MSB_OUT_BYTE_POS_EDGE:      // 0x10
-						// 	case MPSSE_MSB_OUT_BIT_POS_EDGE:       // 0x12
-						// 	case MPSSE_MSB_IN_BYTE_POS_EDGE:       // 0x20
-						// 	case MPSSE_MSB_IN_BIT_POS_EDGE:        // 0x22
-						// 	case MPSSE_MSB_RW_BYTE_NEG_IN_POS_OUT: // 0x34 (注意：这是 POS_OUT)
-						// 	case MPSSE_MSB_RW_BIT_NEG_IN_POS_OUT:  // 0x36 (注意：这是 POS_OUT)
-						// 		jtag_trans_func = jtag_trans_msb_1;
-						// 		break;
-						// 	// type==0x01
-						// 	// Group 2: Output on Negative Edge (Bit 0 = 1) -> jtag_trans_msb_0
-						// 	case MPSSE_MSB_OUT_BYTE_NEG_EDGE:      // 0x11
-						// 	case MPSSE_MSB_OUT_BIT_NEG_EDGE:       // 0x13
-						// 	case MPSSE_MSB_IN_BYTE_NEG_EDGE:       // 0x24
-						// 	case MPSSE_MSB_IN_BIT_NEG_EDGE:        // 0x26
-						// 	case MPSSE_MSB_RW_BYTE_POS_IN_NEG_OUT: // 0x31 (注意：这是 NEG_OUT)
-						// 	case MPSSE_MSB_RW_BIT_POS_IN_NEG_OUT:  // 0x33 (注意：这是 NEG_OUT)
-						// 		jtag_trans_func = jtag_trans_msb_0;
-						// 		break;
-
-						// 	// --- LSB First ---(type==0x08)
-						// 	// Group 3: Output on Positive Edge (Bit 0 = 0) -> jtag_trans_lsb_1
-						// 	case MPSSE_LSB_OUT_BYTE_POS_EDGE:      // 0x18
-						// 	case MPSSE_LSB_OUT_BIT_POS_EDGE:       // 0x1A
-						// 	case MPSSE_LSB_IN_BYTE_POS_EDGE:       // 0x28
-						// 	case MPSSE_LSB_IN_BIT_POS_EDGE:        // 0x2A
-						// 	case MPSSE_LSB_RW_BYTE_NEG_IN_POS_OUT: // 0x3C (注意：这是 POS_OUT)
-						// 	case MPSSE_LSB_RW_BIT_NEG_IN_POS_OUT:  // 0x3E (注意：这是 POS_OUT)
-						// 		jtag_trans_func = jtag_trans_lsb_1;
-						// 		break;
-						// 	//(type==0x09
-						// 	// Group 4: Output on Negative Edge (Bit 0 = 1) -> jtag_trans_lsb_0
-						// 	case MPSSE_LSB_OUT_BYTE_NEG_EDGE:      // 0x19
-						// 	case MPSSE_LSB_OUT_BIT_NEG_EDGE:       // 0x1B
-						// 	case MPSSE_LSB_IN_BYTE_NEG_EDGE:       // 0x2C
-						// 	case MPSSE_LSB_IN_BIT_NEG_EDGE:        // 0x2E
-						// 	case MPSSE_LSB_RW_BYTE_POS_IN_NEG_OUT: // 0x39 (注意：这是 NEG_OUT)
-						// 	case MPSSE_LSB_RW_BIT_POS_IN_NEG_OUT:  // 0x3B (注意：这是 NEG_OUT)
-						// 		jtag_trans_func = jtag_trans_lsb_0;
-						// 		break;
-
-						// 	// --- TMS Commands (Always LSB First logic-wise for JTAG) ---
-						// 	case MPSSE_TMS_OUT_POS_EDGE:      // 0x4A
-						// 	case MPSSE_TMS_RW_POS_OUT_POS_IN: // 0x6A
-						// 	case MPSSE_TMS_RW_POS_OUT_NEG_IN: // 0x6E
-						// 		jtag_trans_func = jtag_trans_tms_1;
-						// 		break;
-
-						// 	case MPSSE_TMS_OUT_NEG_EDGE:      // 0x4B
-						// 	case MPSSE_TMS_RW_NEG_OUT_POS_IN: // 0x6B
-						// 	case MPSSE_TMS_RW_NEG_OUT_NEG_IN: // 0x6F
-						// 		jtag_trans_func = jtag_trans_tms_0;
-						// 		break;
-
-						// 	default:
-						// 		break;
-						// 	}
 
 						if(jtag_trans_func==NULL){
 							jtag_write(MPSSE_BADCOMMAND_HEAD);
@@ -1352,8 +1384,40 @@ int mpsse_execute(uint8_t *req, int req_size)
 					}
 				}
 				#endif
+				/* 非硬件 SPI 场景（如 USE_HWSPI=0、回环或 chunk<4）走可移植块级 C Bit-Bang (LSB Mode 0) */
+				if (jtag_trans_func == jtag_trans_lsb_0_c && jtag_delay_value == 1U) {
+					int rem = m_len + 1;
+					int chunk;
+					if (m_cmd & CF_WTDI) {
+						int avail = req_size - rp;
+						chunk = (rem < avail) ? rem : avail;
+					} else {
+						chunk = rem;
+					}
+					if ((m_cmd & CF_RTDO) && chunk > (int)sizeof(jtag_bulk_rx_buf)) {
+						chunk = (int)sizeof(jtag_bulk_rx_buf);
+					}
+					if (chunk >= 2) {
+						const uint8_t *tx_ptr = (m_cmd & CF_WTDI) ? &req[rp] : NULL;
+						uint8_t *rx_ptr = (m_cmd & CF_RTDO) ? jtag_bulk_rx_buf : NULL;
+						jtag_bb_bulk_lsb0_c(tx_ptr, rx_ptr, (u32)chunk, (m_ctrl & CTRL_LOOPBACK) != 0, tck_fast_nops);
+						if (m_cmd & CF_WTDI) {
+							rp += chunk;
+						}
+						if (m_cmd & CF_RTDO) {
+							jtag_write_bulk(jtag_bulk_rx_buf, chunk);
+						}
+						if (chunk >= rem) {
+							m_len = 0;
+							m_state = MPSSE_IDLE;
+						} else {
+							m_len -= chunk;
+						}
+						break;
+					}
+				}
 				{
-					u8 wdata = 0xff;
+					u8 wdata = JTAG_PIN_OUT(TDI_PORT, TDI_MASK) ? 0xFFU : 0x00U;
 					u8 rdata;
 					if(m_cmd&CF_WTDI){
 						wdata = req[rp++];
@@ -1368,7 +1432,7 @@ int mpsse_execute(uint8_t *req, int req_size)
 					}
 					m_len -= 1;
 					/* 低速 TCK (<=~1.5 MHz) 位翻转长包期间推进软定时器/latency_timer/UART 并响应 EP0 复位/切模式中止 */
-					if (jtag_delay_value >= 16) {
+					if (jtag_delay_value >= 16U) {
 						extern void soft_timer_task(void);
 						extern void ftdi_timer_handle(void);
 						extern int ftdi_jtag_ctrl_pending(void);
@@ -1390,7 +1454,7 @@ int mpsse_execute(uint8_t *req, int req_size)
 			{
 				MPSSE_DEBUG("M_TB\n");
 				uint16_t bcnt = m_len+1;
-				u8 wdata = 0xff;
+				u8 wdata = JTAG_PIN_OUT(TDI_PORT, TDI_MASK) ? 0xFFU : 0x00U;
 				u8 rdata;
 				if(m_cmd&CF_WTDI)//如果需要写入,则获取当前数据
 				{ 

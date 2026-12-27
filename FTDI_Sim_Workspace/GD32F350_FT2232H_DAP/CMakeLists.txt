@@ -74,6 +74,8 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/build_options.cmake")
 # Use relative path
 add_compile_options(-fmacro-prefix-map=${CMAKE_SOURCE_DIR}=..)
 
+set(COMMON_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../common")
+
 if(BOARD_PROFILE STREQUAL "GD32F350G8")
     set(GD32_BSP "${CMAKE_CURRENT_SOURCE_DIR}/gd32_bsp")
     set(SRC_FILES
@@ -86,14 +88,14 @@ if(BOARD_PROFILE STREQUAL "GD32F350G8")
         "${GD32_BSP}/dwc2/usb_dc_dwc2.c"
         "${GD32_BSP}/dwc2/usb_glue_gd.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/CherryUSB/core/usbd_core.c"
-        "${CMAKE_CURRENT_SOURCE_DIR}/User/usbd_ftdi/ftdi_eeprom.c"
+        "${COMMON_DIR}/usbd_ftdi/ftdi_eeprom.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/User/usbd_ftdi/ftdi_mpsse.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/User/usbd_ftdi/usbd_ftdi.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/User/gd32_platform.c"
     )
     if(FTDI_EXTRA_INTF STREQUAL "WINUSB")
         list(APPEND SRC_FILES
-            "${CMAKE_CURRENT_SOURCE_DIR}/User/dap/dap_core.c"
+            "${COMMON_DIR}/dap/dap_core.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/User/dap/dap_phy_gd32f350.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/User/dap/dap_transport_usb.c"
         )
@@ -109,6 +111,8 @@ if(BOARD_PROFILE STREQUAL "GD32F350G8")
         "${CMAKE_CURRENT_SOURCE_DIR}/User"
         "${CMAKE_CURRENT_SOURCE_DIR}/User/dap"
         "${CMAKE_CURRENT_SOURCE_DIR}/User/usbd_ftdi"
+        "${COMMON_DIR}/dap"
+        "${COMMON_DIR}/usbd_ftdi"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/CherryUSB/core"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/CherryUSB/common"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/CherryUSB/class/cdc"
@@ -182,6 +186,7 @@ if(BOARD_PROFILE STREQUAL "GD32F350G8")
             "${GD32_BSP}/firmware/GD32F3x0_standard_peripheral/Include"
             "${CMAKE_CURRENT_SOURCE_DIR}/Bootloader"
             "${CMAKE_CURRENT_SOURCE_DIR}/User/usbd_ftdi"
+            "${COMMON_DIR}/usbd_ftdi"
             "${CMAKE_CURRENT_SOURCE_DIR}/third_party/CherryUSB/core"
             "${CMAKE_CURRENT_SOURCE_DIR}/third_party/CherryUSB/common"
         )

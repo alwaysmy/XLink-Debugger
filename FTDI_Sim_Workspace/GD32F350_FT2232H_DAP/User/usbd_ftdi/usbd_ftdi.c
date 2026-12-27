@@ -401,6 +401,9 @@ static volatile uint8_t  jtag_out_rx_idx = 0;
 static volatile uint8_t  jtag_out_rd_idx = 0;
 static volatile uint32_t jtag_out_len[2] = {0, 0};
 static volatile uint8_t  jtag_out_full[2] = {0, 0};
+static volatile uint32_t jtag_out_pkt_gen[2] = {0, 0};
+static volatile uint32_t jtag_out_purge_gen = 0;
+static volatile uint32_t g_usb_session_gen = 0;
 static volatile uint8_t  jtag_out_armed = 0;
 static volatile uint8_t  jtag_fill_idx = 0;
 volatile int jtag_resp_size = 2;
@@ -526,6 +529,7 @@ static void jtag_out_start(uint8_t busid)
 
 static void jtag_init(void)
 {
+	g_usb_session_gen++;
 	jtag_req_size = 0;
 	jtag_out_rx_idx = 0;
 	jtag_out_rd_idx = 0;
@@ -533,6 +537,8 @@ static void jtag_init(void)
 	jtag_out_len[1] = 0;
 	jtag_out_full[0] = 0;
 	jtag_out_full[1] = 0;
+	jtag_out_pkt_gen[0] = 0;
+	jtag_out_pkt_gen[1] = 0;
 	jtag_out_armed = 0;
 	jtag_fill_idx = 0;
 	*(uint16_t *)&jtag_resp_buf[0][0] = STATUS_WORD;
@@ -578,6 +584,11 @@ static void jtag_in_submit(uint8_t busid, uint8_t wait_if_busy)
 	if (ret < 0) {
 		dbg_cnt_in_fail++;
 		jtag_write_busy = 0;
+		/* 若缓冲已满且 IN 提交失败（如端点未就绪/复位），丢弃并重置填充游标防止后续写入越界 */
+		if (wait_if_busy || jtag_resp_size >= (int)(g_usb_mps * 2U)) {
+			*(uint16_t *)&jtag_resp_buf[jtag_fill_idx][0] = STATUS_WORD;
+			jtag_resp_size = 2;
+		}
 		NVIC_EnableIRQ(USB_IRQ_NUM);
 		return;
 	}
@@ -610,6 +621,7 @@ static void jtag_out_callback(uint8_t busid, uint8_t ep, uint32_t nbytes)
 	}
 	uint8_t idx = jtag_out_rx_idx;
 	jtag_out_len[idx] = nbytes;
+	jtag_out_pkt_gen[idx] = jtag_out_purge_gen;
 	jtag_req_size = nbytes;
 	jtag_out_full[idx] = 1;
 	jtag_out_rx_idx = (uint8_t)(idx ^ 1U);
@@ -637,9 +649,10 @@ void jtag_flush_resp(uint8_t busid)
 
 void jtag_write(uint8_t byte)
 {
-	uint16_t mps = g_usb_mps;
-	// 每到当前 USB 速率包长边界 (HS=512B, FS=64B) 插入 2 字节 FTDI 状态字
-	if ((jtag_resp_size % mps) == 0) {
+	uint32_t mps = g_usb_mps;
+	uint32_t mask = mps - 1U;
+	// 每到当前 USB 速率包长边界 (HS=512B, FS=64B，均为 2 的幂) 插入 2 字节 FTDI 状态字
+	if (((uint32_t)jtag_resp_size & mask) == 0U) {
 		*(uint16_t *)&jtag_resp_buf[jtag_fill_idx][jtag_resp_size] = STATUS_WORD;
 		jtag_resp_size += 2;
 	}
@@ -654,13 +667,16 @@ void jtag_write(uint8_t byte)
 
 void jtag_write_bulk(const uint8_t *src, int len)
 {
-	uint16_t mps = g_usb_mps;
+	uint32_t mps = g_usb_mps;
+	uint32_t mask = mps - 1U;
 	while (len > 0) {
-		if ((jtag_resp_size % mps) == 0) {
+		uint32_t off = (uint32_t)jtag_resp_size & mask;
+		if (off == 0U) {
 			*(uint16_t *)&jtag_resp_buf[jtag_fill_idx][jtag_resp_size] = STATUS_WORD;
 			jtag_resp_size += 2;
+			off = 2U;
 		}
-		int pkt_rem = (int)mps - (jtag_resp_size % (int)mps);
+		int pkt_rem = (int)(mps - off);
 		int chunk = (len < pkt_rem) ? len : pkt_rem;
 		memcpy(&jtag_resp_buf[jtag_fill_idx][jtag_resp_size], src, (size_t)chunk);
 		jtag_resp_size += chunk;
@@ -674,30 +690,54 @@ void jtag_write_bulk(const uint8_t *src, int len)
 }
 
 extern volatile int m_state;
+int ftdi_jtag_ctrl_pending(void);
 void jtag_handle(void)
 {
+	if (ftdi_jtag_ctrl_pending()) {
+		return;
+	}
 	uint8_t idx = jtag_out_rd_idx;
 	if (!jtag_out_full[idx]) {
-		NVIC_DisableIRQ(USB_IRQ_NUM);
 		if (!jtag_out_armed && !jtag_out_full[jtag_out_rx_idx]) {
-			jtag_out_start(0);
+			NVIC_DisableIRQ(USB_IRQ_NUM);
+			if (!jtag_out_armed && !jtag_out_full[jtag_out_rx_idx]) {
+				jtag_out_start(0);
+			}
+			NVIC_EnableIRQ(USB_IRQ_NUM);
 		}
+		return;
+	}
+
+	uint32_t len;
+	uint32_t session_gen;
+	NVIC_DisableIRQ(USB_IRQ_NUM);
+	if (ftdi_jtag_ctrl_pending()) {
 		NVIC_EnableIRQ(USB_IRQ_NUM);
 		return;
 	}
+	idx = jtag_out_rd_idx;
+	if (!jtag_out_full[idx]) {
+		NVIC_EnableIRQ(USB_IRQ_NUM);
+		return;
+	}
+	len = jtag_out_len[idx];
+	session_gen = g_usb_session_gen;
+	NVIC_EnableIRQ(USB_IRQ_NUM);
+
 	dbg_cnt_handle++;
-	uint32_t len = jtag_out_len[idx];
 	if (len > 0) {
 		mpsse_execute(jtag_req_buf[idx], (int)len);
 	}
-	jtag_out_len[idx] = 0;
-	jtag_out_rd_idx = (uint8_t)(idx ^ 1U);
 
-	/* 释放当前缓冲并原子检查是否需立即发起下一次 USB OUT 接收 */
+	/* 释放当前缓冲并原子检查是否需立即发起下一次 USB OUT 接收（跨 USB Bus Reset 时不破坏新会话槽位） */
 	NVIC_DisableIRQ(USB_IRQ_NUM);
-	jtag_out_full[idx] = 0;
-	if (!jtag_out_armed && !jtag_out_full[jtag_out_rx_idx]) {
-		jtag_out_start(0);
+	if (g_usb_session_gen == session_gen) {
+		jtag_out_len[idx] = 0;
+		jtag_out_rd_idx = (uint8_t)(idx ^ 1U);
+		jtag_out_full[idx] = 0;
+		if (!jtag_out_armed && !jtag_out_full[jtag_out_rx_idx]) {
+			jtag_out_start(0);
+		}
 	}
 	NVIC_EnableIRQ(USB_IRQ_NUM);
 }
@@ -783,26 +823,72 @@ void ftdi_poll_pending_ctrl(void)
 
 	if (mask & CTRL_PEND_JTAG_RESET_SIO) {
 		ftdevs[0].timeout = time_ms + DEFAULT_FTDI_LATENCY_TIMER;
+		/* 安全复位：保留在途 IN DMA (jtag_write_busy) 与 Reset 之后到达的新 OUT 包，避免直接 jtag_init() 踩乱 DMA */
 		NVIC_DisableIRQ(USB_IRQ_NUM);
-		jtag_init();
+		*(uint16_t *)&jtag_resp_buf[jtag_fill_idx][0] = STATUS_WORD;
+		jtag_resp_size = 2;
 		mpsse_reset();
-		jtag_out_start(0);
+		uint32_t cur_gen = jtag_out_purge_gen;
+		for (uint8_t i = 0; i < 2U; i++) {
+			if (jtag_out_full[i] && jtag_out_pkt_gen[i] != cur_gen) {
+				jtag_out_full[i] = 0;
+				jtag_out_len[i] = 0;
+			}
+		}
+		if (!jtag_out_full[jtag_out_rd_idx]) {
+			if (jtag_out_full[jtag_out_rd_idx ^ 1U]) {
+				jtag_out_rd_idx ^= 1U;
+			} else {
+				jtag_out_rd_idx = jtag_out_rx_idx;
+				jtag_req_size = 0;
+			}
+		}
+		if (!jtag_out_armed && !jtag_out_full[jtag_out_rx_idx]) {
+			jtag_out_start(0);
+		}
 		NVIC_EnableIRQ(USB_IRQ_NUM);
-	} else {
-		if (mask & CTRL_PEND_JTAG_PURGE_RX) {
-			*(uint16_t *)&jtag_resp_buf[jtag_fill_idx][0] = STATUS_WORD;
-			jtag_resp_size = 2;
-		}
-		if (mask & CTRL_PEND_JTAG_PURGE_TX) {
-			mpsse_reset();
-		}
 	}
 	if (mask & CTRL_PEND_JTAG_BITMODE) {
+		NVIC_DisableIRQ(USB_IRQ_NUM);
 		mpsse_reset();
 		if (jtag_bm == 0x02U) {
 			jtag_setup();
 		} else {
 			jtag_exit();
+		}
+		NVIC_EnableIRQ(USB_IRQ_NUM);
+	}
+	if (!(mask & CTRL_PEND_JTAG_RESET_SIO)) {
+		if (mask & CTRL_PEND_JTAG_PURGE_RX) {
+			/* 仅清空未提交的填充缓冲，不干扰另一槽位在途 IN DMA (jtag_write_busy) */
+			NVIC_DisableIRQ(USB_IRQ_NUM);
+			*(uint16_t *)&jtag_resp_buf[jtag_fill_idx][0] = STATUS_WORD;
+			jtag_resp_size = 2;
+			NVIC_EnableIRQ(USB_IRQ_NUM);
+		}
+		if (mask & CTRL_PEND_JTAG_PURGE_TX) {
+			/* 对齐 FT2232H：仅清空 PURGE_TX 之前的未消费 OUT 缓冲与命令解析状态机，保留时钟/分频/Loopback/GPIO 配置 */
+			NVIC_DisableIRQ(USB_IRQ_NUM);
+			mpsse_purge_tx();
+			uint32_t cur_gen = jtag_out_purge_gen;
+			for (uint8_t i = 0; i < 2U; i++) {
+				if (jtag_out_full[i] && jtag_out_pkt_gen[i] != cur_gen) {
+					jtag_out_full[i] = 0;
+					jtag_out_len[i] = 0;
+				}
+			}
+			if (!jtag_out_full[jtag_out_rd_idx]) {
+				if (jtag_out_full[jtag_out_rd_idx ^ 1U]) {
+					jtag_out_rd_idx ^= 1U;
+				} else {
+					jtag_out_rd_idx = jtag_out_rx_idx;
+					jtag_req_size = 0;
+				}
+			}
+			if (!jtag_out_armed && !jtag_out_full[jtag_out_rx_idx]) {
+				jtag_out_start(0);
+			}
+			NVIC_EnableIRQ(USB_IRQ_NUM);
 		}
 	}
 #if (FTDI_DEV != FT232H) && !defined(FTDI_NO_UART_CHB)
@@ -929,6 +1015,7 @@ int usbd_ftdi_vendor_handler(uint8_t busid,struct usb_setup_packet *setup, uint8
 	*len = 0;
 
 	switch (setup->bRequest) {
+#if defined(FTDI_ENABLE_LEGACY_EP0_93_95) && (FTDI_ENABLE_LEGACY_EP0_93_95 == 1)
 	case SIO_DIAG_REQUEST:
 		{
 			uint32_t *p = (uint32_t*)dbg_diag_buf;
@@ -957,15 +1044,18 @@ int usbd_ftdi_vendor_handler(uint8_t busid,struct usb_setup_packet *setup, uint8
 			*len = 84;
 		}
 		break;
+#endif
 	case SIO_READ_EEPROM_REQUEST:
 		if(setup->wIndex<EEPROM_WORD_LEN){ //直接按照最大值（128）来做也可以兼容的，因为这里索引是主机传输的
 			eeprom_buf = ftdi_eeprom_info[setup->wIndex];
+#if defined(FTDI_ENABLE_EEPROM_EXT_CMD) && (FTDI_ENABLE_EEPROM_EXT_CMD == 1)
 		}else if(setup->wIndex >= XLINK_EE_INFO_BASE_WORD &&
 		         setup->wIndex < (XLINK_EE_INFO_BASE_WORD + XLINK_EE_INFO_WORD_COUNT)){
 			uint32_t off = (uint32_t)(setup->wIndex - XLINK_EE_INFO_BASE_WORD) * 2U;
 			ftdi_fill_version_info(vcmd_resp_buf);
 			eeprom_buf = (uint16_t)vcmd_resp_buf[off] |
 			             ((uint16_t)vcmd_resp_buf[off + 1U] << 8);
+#endif
 		}else{
 			eeprom_buf = 0;
 		}
@@ -973,6 +1063,7 @@ int usbd_ftdi_vendor_handler(uint8_t busid,struct usb_setup_packet *setup, uint8
 		*len = 2;
 		break;
 	case SIO_WRITE_EEPROM_REQUEST:
+#if defined(FTDI_ENABLE_EEPROM_EXT_CMD) && (FTDI_ENABLE_EEPROM_EXT_CMD == 1)
 		if (setup->wIndex == XLINK_EE_JUMP_BL_WORD &&
 			setup->wValue == XLINK_EE_JUMP_BL_VAL) {
 			ftdi_request_bootloader_jump();
@@ -981,9 +1072,11 @@ int usbd_ftdi_vendor_handler(uint8_t busid,struct usb_setup_packet *setup, uint8
 			pending_reset_deadline = time_ms + 25;
 			pending_reset_mode = 1;
 		}
+#endif
 		break;
 	case SIO_ERASE_EEPROM_REQUEST:
 		break;
+#if defined(FTDI_ENABLE_LEGACY_EP0_93_95) && (FTDI_ENABLE_LEGACY_EP0_93_95 == 1)
 	case SIO_JUMP_BOOTLOADER_REQUEST:
 		USB_LOG_INFO("SIO_JUMP_BOOTLOADER_REQUEST: value %04x, index %04x\n", setup->wValue, setup->wIndex);
 		if (setup->wValue == SIO_JUMP_BOOTLOADER_MAGIC &&
@@ -1001,12 +1094,14 @@ int usbd_ftdi_vendor_handler(uint8_t busid,struct usb_setup_packet *setup, uint8
 			pending_reset_mode = 1;
 		}
 		break;
+#endif
 	case SIO_RESET_REQUEST:
 		USB_LOG_INFO("SIO_RESET_REQUEST: type %02x request %02x, value %04x, index %04x, length %04x\n",
 			setup->bmRequestType, setup->bRequest, setup->wValue, setup->wIndex, setup->wLength);
 
 		if (setup->wValue == 0) { // Reset SIO（延迟到主循环执行，避免打断在途 DMA/状态机）
 			if (port == 1) {
+				jtag_out_purge_gen++;
 				pending_ctrl_mask |= CTRL_PEND_JTAG_RESET_SIO;
 			}
 #if (FTDI_DEV != FT232H)
@@ -1025,6 +1120,7 @@ int usbd_ftdi_vendor_handler(uint8_t busid,struct usb_setup_packet *setup, uint8
 #endif
 		} else if (setup->wValue == 2) { // Purge TX buffer
 			if (port == 1) {
+				jtag_out_purge_gen++;
 				pending_ctrl_mask |= CTRL_PEND_JTAG_PURGE_TX;
 			}
 #if (FTDI_DEV != FT232H)

@@ -90,18 +90,31 @@ int ftdi_jtag_ctrl_pending(void);
 #define SIO_READ_EEPROM_REQUEST       0x90 /* 读出请求，已有 */
 #define SIO_WRITE_EEPROM_REQUEST      0x91 /* 写入请求，不实现 */
 #define SIO_ERASE_EEPROM_REQUEST      0x92 /* 擦除请求，不实现 */
-#define SIO_JUMP_BOOTLOADER_REQUEST   0x93 /* 触发进入 bootloader */
-#define SIO_JUMP_BOOTLOADER_MAGIC     0x5AA5 /* 安全验证值 */
-#define SIO_DIAG_REQUEST              0x95 /* 读取调试计数器 */
-#define SIO_SYSTEM_RESET_REQUEST      0x94 /* 触发系统复位（不进 bootloader） */
+
+#ifndef FTDI_ENABLE_LEGACY_EP0_93_95
+#define FTDI_ENABLE_LEGACY_EP0_93_95  0
+#endif
+
+#ifndef FTDI_ENABLE_MPSSE_CUSTOM_F0
+#define FTDI_ENABLE_MPSSE_CUSTOM_F0   0
+#endif
+
+#ifndef FTDI_ENABLE_EEPROM_EXT_CMD
+#define FTDI_ENABLE_EEPROM_EXT_CMD    1
+#endif
 
 /* XLinkStudio D2XX FT_ReadEE/FT_WriteEE 扩展管理地址（与 CH32 App V2.x 完全一致） */
 #define XLINK_EE_INFO_BASE_WORD       0x5A00U
 #define XLINK_EE_INFO_WORD_COUNT      8U
 #define XLINK_EE_JUMP_BL_WORD         0x5AA5U
 #define XLINK_EE_JUMP_BL_VAL          0xB007U
-#define XLINK_EE_SYS_RESET_WORD       0x5AA5U
+#define XLINK_EE_SYS_RESET_WORD       0x5AA4U
 #define XLINK_EE_SYS_RESET_VAL        0x5253U
+
+#define SIO_JUMP_BOOTLOADER_REQUEST   0x93 /* [已停用，受 FTDI_ENABLE_LEGACY_EP0_93_95 控制] */
+#define SIO_JUMP_BOOTLOADER_MAGIC     0x5AA5 /* 安全验证值 */
+#define SIO_DIAG_REQUEST              0x95 /* [已停用，受 FTDI_ENABLE_LEGACY_EP0_93_95 控制] */
+#define SIO_SYSTEM_RESET_REQUEST      0x94 /* [已停用，受 FTDI_ENABLE_LEGACY_EP0_93_95 控制] */
 /******************************************************************************/
 
 /* FTDI_SIO_RESET */

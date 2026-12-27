@@ -123,17 +123,7 @@ void jtag_write(uint8_t byte);
 void jtag_write_bulk(const uint8_t *src, int len);
 void jtag_handle(void);
 
-u8 jtag_trans_msb_0(u8 data, u16 bcnt, u16 delay);
-u8 jtag_trans_msb_1(u8 data, u16 bcnt, u16 delay);
-u8 jtag_trans_lsb_0(u8 data, u16 bcnt, u16 delay);
-u8 jtag_trans_lsb_1(u8 data, u16 bcnt, u16 delay);
-u8 jtag_trans_tms_0(u8 data, u16 bcnt, u16 delay);
-u8 jtag_trans_tms_1(u8 data, u16 bcnt, u16 delay);
-
 void ftdi_timer_handle(void);
-
-extern void JTAG_Port_SwTo_SPIMode( u8 fisrtbit,u8 cpol);
-extern void JTAG_Port_SwTo_GPIOMode( void );
 
 #endif
 
