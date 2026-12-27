@@ -2,7 +2,8 @@
 
 基于 **WCH CH32V305 / CH32V307** 内置 USB 2.0 High-Speed (480 Mbps) PHY 与 CherryUSB 实现的单芯片三合一高速调试仿真方案，免外部 FTDI 芯片，直接兼容官方 Windows/Linux FTDI D2XX/VCP 驱动、**Xilinx Vivado (2018.3 / 2023.1)**、**Vitis/XSDB**、**OpenOCD**、**pyOCD** 及 **Keil / IAR / probe-rs**。
 
-> **当前主线工程目录**：[`FTDI_Sim_Workspace/`](./FTDI_Sim_Workspace/)（当前版本 **v1.8.1**）
+> **当前主线工程目录**：[FTDI_Sim_Workspace/](./FTDI_Sim_Workspace/)（当前版本 **v1.8.1**）
+> **预编译固件与上位机下载**：[GitHub Releases](https://github.com/alwaysmy/CH32V30x_FT2232H_XilinxJtagCable/releases/latest)
 
 ## 核心特性
 

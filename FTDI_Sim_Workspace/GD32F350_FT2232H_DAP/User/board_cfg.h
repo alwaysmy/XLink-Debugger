@@ -138,11 +138,6 @@
 #define TARGET_VREF_ADBUS_BIT  7U
 #endif
 
-/* 5. UID 派生唯一序列号开关 (默认开启，避免 Windows 多设备枚举冲突) */
-#ifndef FTDI_UID_SERIAL
-#define FTDI_UID_SERIAL 1
-#endif
-
 /* ============================================================================
  * 6. FT2232H Channel A 完整 12 路扩展 MPSSE GPIO (ADBUS4~7 + ACBUS0~7)
  *    - 默认全部关闭 (未启用引脚自动回退影子寄存器 + Vivado 兼容掩码)

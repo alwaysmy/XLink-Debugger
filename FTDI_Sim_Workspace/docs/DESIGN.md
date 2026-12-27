@@ -16,7 +16,7 @@
 |---|---|---|
 | Bootloader | `0x08000000` (20 KB) | WCH IAP / USB 升级引导，校验 `BKP_DR1 == 0x5AA5` 决定驻留或跳转 App |
 | App 固件 | `0x08005000` (236 KB) | 主业务固件（当前 `.text` ≈ 19.2 KB，`.data` ≈ 5.3 KB，`.bss` ≈ 7.7 KB） |
-| 模拟 EEPROM | Flash 末尾扇区 / RAM 镜像 | 存储 VID/PID、SN (`012345A`/`012345B`)、厂商/产品字符串及 FTDI CRC16 校验 |
+| 模拟 EEPROM | Flash 末尾扇区 / RAM 镜像 | 存储 VID/PID、SN（默认 `FTDI_UID_SERIAL=ON` 由 96-bit 硬件 UID 派生唯一序列号，关闭时回退 `012345A`/`012345B`）、厂商/产品字符串及 FTDI CRC16 校验 |
 | SRAM 总占用 | **13.0 KB / 32 KB** (40.6%) | 包含 CherryUSB 端点缓存、JTAG IN 双缓冲 (2×1024 B)、UART RX 环形 DMA (2048 B) 及 UART TX/IN 双缓冲 |
 
 ### 1.2 引脚分配与硬件设计参考 (`PMODMaster_CH32V30x_20260405`)
@@ -104,6 +104,7 @@ CH32V307 在默认 144 MHz 主频下，APB2 = 144 MHz，SPI1 支持 `/2, /4, /8,
 
 ### 3.4 GPIO 状态回读 (`0x81` / `0x83`) 校验机制说明
 部分上位机（如 Xilinx Vivado / Digilent Adept 驱动识别、Efinity `hiftdi` 初始化）在建立 MPSSE 连接后会发送 `0x80`/`0x82` 配置方向与电平，再通过 `0x81` (`GET_DATA_BITS_LOW`) / `0x83` (`GET_DATA_BITS_HIGH`) 回读引脚状态以检测目标板 `VREF`、线缆类型或复用引脚电平。
+- **AMD / Vivado 兼容根因（UG908 / Trenz 参考）**：Vivado 2022.2+ 官方 FTDI 编程流程（UG908 *Programming FTDI Devices for Vivado Hardware Manager Support*）在 EEPROM User Area 写入 `"JX"` / `"Xilinx"` 标识且 `CBUS0~15` 全 0，并约定 `ADBUS0..3 = TCK/TDI/TDO/TMS`、`ADBUS4 = VCCO_TAG_ON`（**输入必须为高/浮空，否则 Vivado 判定目标掉电而禁用 JTAG**）、`ADBUS6 = FTDI_PROG_B`（可选）。这也是早期固件在 `0x81` 回读时必须保证高位默认置位（如 `| 0xD0`，即 `ADBUS4/6/7` 为高）才能被 Vivado 识别目标板的原因。
 - 本固件实现了真实的 GPIO 方向/输出寄存维护（`gpio_low_val/dir`、`gpio_high_val/dir`），并在 SPI1 模式下通过 `spi1_detach_pins()` / `spi1_attach_pins()` 正确协调 `PA5/PA6/PA7` 引脚控制权，不再需要写死魔数回传值，同时在无物理连接的高位口上保持确定性的上拉/状态回显。
 
 ---
