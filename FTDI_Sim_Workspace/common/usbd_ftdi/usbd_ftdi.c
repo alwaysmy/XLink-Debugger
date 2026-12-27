@@ -8,12 +8,13 @@
 #ifdef FTDI_EXTRA_INTF_HID
 #include "usbd_hid.h"
 #endif
+#if !defined(FTDI_NO_UART_CHB)
 #include "cdc_uart.h"
+#endif
 #include "ftdi.h"
 #include "usbd_ftdi.h"
 #include "ftdi_mpsse.h"
-#include "flash.h"
-#include "iap.h"
+#include <string.h>
 
 extern void soft_timer_task(void);
 
@@ -54,8 +55,8 @@ extern void soft_timer_task(void);
 	USB_ENDPOINT_DESCRIPTOR_INIT(EXTRA_OUT_EP, USB_ENDPOINT_TYPE_INTERRUPT, HID_EP_MPS, hid_interval)
 #elif defined(FTDI_EXTRA_INTF_WINUSB) && (FTDI_DEV != FT232H)
 /* Interface 2: Vendor-Specific Bulk + MS OS 2.0 WinUSB (CMSIS-DAP v2 ready) */
-#define EXTRA_IN_EP          0x85
-#define EXTRA_OUT_EP         0x05
+#define EXTRA_IN_EP          FTDI_EXTRA_IN_EP
+#define EXTRA_OUT_EP         FTDI_EXTRA_OUT_EP
 #define EXTRA_INTF           2
 #define WINUSB_VENDOR_CODE   0x20
 #define EXTRA_INTERFACE_SIZE (9 + 7 + 7)
@@ -88,9 +89,9 @@ extern void soft_timer_task(void);
 
 // #define JTAG_OUT_SIZE  USB_PACKET_SIZE
 // #define JTAG_IN_SIZE   USB_PACKET_SIZE*8 
-/* OUT 必须严格按单包 MPS(512B/64B) 挂读，否则整包边界会死等下一包；IN 使用 2×1024B 乒乓双缓冲 */
+/* OUT 必须严格按单包 MPS(512B/64B) 挂读，否则整包边界会死等下一包；IN 使用乒乓双缓冲 */
 #define JTAG_OUT_SIZE     USB_PACKET_SIZE
-#define JTAG_IN_BUF_SIZE  1024
+#define JTAG_IN_BUF_SIZE  FTDI_JTAG_IN_BUF_SIZE
 /*--------------------------------用户定义描述符开始--------------------------*/
 #if defined(FTDI_EXTRA_INTF_WINUSB) && (FTDI_DEV != FT232H)
 #define FTDI_BCD_USB USB_2_1
@@ -300,12 +301,9 @@ uint32_t ftdi_uid_hash32(void)
 
 static void ftdi_serial_init(void)
 {
-    /* CH32V30x 96-bit 硬件唯一 ID (ESIG_UNIID1..3) */
-    uint32_t u0 = *(volatile uint32_t *)0x1FFFF7E8U;
-    uint32_t u1 = *(volatile uint32_t *)0x1FFFF7ECU;
-    uint32_t u2 = *(volatile uint32_t *)0x1FFFF7F0U;
+    uint32_t words[3];
+    ftdi_port_read_uid(words);
     uint32_t h  = 2166136261U;
-    const uint32_t words[3] = { u0, u1, u2 };
     for (int i = 0; i < 3; i++) {
         uint32_t w = words[i];
         for (int b = 0; b < 4; b++) {
@@ -535,7 +533,7 @@ static void jtag_in_submit(uint8_t busid, uint8_t wait_if_busy)
 		u64 deadline = time_ms + 200;
 		while (jtag_write_busy && time_ms < deadline) {
 			soft_timer_task();
-#if (FTDI_DEV != FT232H)
+#if (FTDI_DEV != FT232H) && !defined(FTDI_NO_UART_CHB)
 			cdc_uart_poll(0);
 #endif
 		}
@@ -548,9 +546,9 @@ static void jtag_in_submit(uint8_t busid, uint8_t wait_if_busy)
 		}
 	}
 
-	usbhs_irq_mask_fast();
+	ftdi_usb_irq_lock();
 	if (jtag_write_busy) {
-		usbhs_irq_unmask_fast();
+		ftdi_usb_irq_unlock();
 		return;
 	}
 	uint8_t tx_idx = jtag_fill_idx;
@@ -567,21 +565,23 @@ static void jtag_in_submit(uint8_t busid, uint8_t wait_if_busy)
 			*(uint16_t *)&jtag_resp_buf[jtag_fill_idx][0] = STATUS_WORD;
 			jtag_resp_size = 2;
 		}
-		usbhs_irq_unmask_fast();
+		ftdi_usb_irq_unlock();
 		return;
 	}
 	jtag_fill_idx ^= 1;
 	*(uint16_t *)&jtag_resp_buf[jtag_fill_idx][0] = STATUS_WORD;
 	jtag_resp_size = 2;
 	dbg_cnt_flush_ok++;
-	usbhs_irq_unmask_fast();
+	ftdi_usb_irq_unlock();
 
+#if FTDI_HAS_USBHS_REG_SNAP
 	/* 快照 EP1 IN 硬件寄存器状态 */
 	dbg_ep1_tx_ctrl = *(volatile uint8_t  *)(0x40023400 + 0xDE);
 	dbg_ep1_tx_len  = *(volatile uint16_t *)(0x40023400 + 0xDC);
 	dbg_ep1_tx_dma  = *(volatile uint32_t *)(0x40023400 + 0x5C);
 	dbg_ep1_max_len = *(volatile uint16_t *)(0x40023400 + 0x9C);
 	dbg_endp_config = *(volatile uint32_t *)(0x40023400 + 0x10);
+#endif
 }
 
 // USB主机发送结束回调函数（JTAG EP 读出结束，Ping-Pong 双缓冲立即启动下一笔接收）
@@ -681,25 +681,25 @@ void jtag_handle(void)
 	uint8_t idx = jtag_out_rd_idx;
 	if (!jtag_out_full[idx]) {
 		if (!jtag_out_armed && !jtag_out_full[jtag_out_rx_idx]) {
-			usbhs_irq_mask_fast();
+			ftdi_usb_irq_lock();
 			if (!jtag_out_armed && !jtag_out_full[jtag_out_rx_idx]) {
 				jtag_out_start(0);
 			}
-			usbhs_irq_unmask_fast();
+			ftdi_usb_irq_unlock();
 		}
 		return;
 	}
 
 	uint32_t len;
 	uint32_t session_gen;
-	usbhs_irq_mask_fast();
+	ftdi_usb_irq_lock();
 	if (ftdi_jtag_ctrl_pending()) {
-		usbhs_irq_unmask_fast();
+		ftdi_usb_irq_unlock();
 		return;
 	}
 	idx = jtag_out_rd_idx;
 	if (!jtag_out_full[idx]) {
-		usbhs_irq_unmask_fast();
+		ftdi_usb_irq_unlock();
 		return;
 	}
 	if (jtag_out_pkt_gen[idx] != jtag_out_purge_gen) {
@@ -709,12 +709,12 @@ void jtag_handle(void)
 		if (!jtag_out_armed && !jtag_out_full[jtag_out_rx_idx]) {
 			jtag_out_start(0);
 		}
-		usbhs_irq_unmask_fast();
+		ftdi_usb_irq_unlock();
 		return;
 	}
 	len = jtag_out_len[idx];
 	session_gen = g_usb_session_gen;
-	usbhs_irq_unmask_fast();
+	ftdi_usb_irq_unlock();
 
 	dbg_cnt_handle++;
 	if (len > 0) {
@@ -723,7 +723,7 @@ void jtag_handle(void)
 	}
 
 	/* 释放当前缓冲并原子检查是否需立即发起下一次 USB OUT 接收（跨 USB Bus Reset 时不破坏新会话槽位） */
-	usbhs_irq_mask_fast();
+	ftdi_usb_irq_lock();
 	if (g_usb_session_gen == session_gen) {
 		jtag_out_len[idx] = 0;
 		jtag_out_rd_idx = (uint8_t)(idx ^ 1U);
@@ -732,7 +732,7 @@ void jtag_handle(void)
 			jtag_out_start(0);
 		}
 	}
-	usbhs_irq_unmask_fast();
+	ftdi_usb_irq_unlock();
 }
 
 
@@ -741,14 +741,21 @@ void ftdi_timer_handle(void)
 {
 	if (ftdevs[0].timeout) {
 		if (time_ms >= ftdevs[0].timeout) {
-			dbg_cnt_timer_fire++;
-			ftdevs[0].timeout = 0;
-			jtag_in_submit(0, 0);
+#if FTDI_USB_SINGLE_PORT_FIFO_GUARD
+			/* USBFS 单口 1.25KB FIFO SRAM 冒险规避：高频持续流式接收且无有效 TDO 响应时推迟空 2B 状态包 */
+			if (jtag_resp_size <= 2 &&
+			    (jtag_out_full[0] || jtag_out_full[1] || m_state != MPSSE_IDLE)) {
+				ftdevs[0].timeout = time_ms + ftdevs[0].latency_timer;
+			} else
+#endif
+			{
+				dbg_cnt_timer_fire++;
+				ftdevs[0].timeout = 0;
+				jtag_in_submit(0, 0);
+			}
 		}
 	}
-#if FTDI_DEV==FT232H
-	
-#elif FTDI_DEV==FT2232H||FTDI_DEV==FT4232H
+#if (FTDI_DEV != FT232H) && !defined(FTDI_NO_UART_CHB)
 	if (ftdevs[1].timeout) {
 		if (time_ms >= ftdevs[1].timeout) {
 			ftdevs[1].timeout = 0;
@@ -780,7 +787,7 @@ int ftdi_jtag_ctrl_pending(void)
 {
 	return (pending_ctrl_mask & (CTRL_PEND_JTAG_RESET_SIO | CTRL_PEND_JTAG_PURGE_TX | CTRL_PEND_JTAG_BITMODE)) != 0;
 }
-#if (FTDI_DEV != FT232H)
+#if (FTDI_DEV != FT232H) && !defined(FTDI_NO_UART_CHB)
 static volatile uint32_t pending_uart_baud = 115200;
 static volatile uint8_t  pending_uart_databits = 8;
 static volatile uint8_t  pending_uart_parity = 0;
@@ -792,22 +799,22 @@ void ftdi_poll_pending_ctrl(void)
 	if (!pending_ctrl_mask) {
 		return;
 	}
-	NVIC_DisableIRQ(USBHS_IRQn);
+	ftdi_usb_irq_lock();
 	uint32_t mask = pending_ctrl_mask;
 	pending_ctrl_mask = 0;
 	uint8_t  jtag_bm = pending_jtag_bitmode;
-#if (FTDI_DEV != FT232H)
+#if (FTDI_DEV != FT232H) && !defined(FTDI_NO_UART_CHB)
 	uint32_t u_baud = pending_uart_baud;
 	uint8_t  u_db   = pending_uart_databits;
 	uint8_t  u_par  = pending_uart_parity;
 	uint8_t  u_sb   = pending_uart_stopbits;
 #endif
-	NVIC_EnableIRQ(USBHS_IRQn);
+	ftdi_usb_irq_unlock();
 
 	if (mask & CTRL_PEND_JTAG_RESET_SIO) {
 		ftdevs[0].timeout = time_ms + DEFAULT_FTDI_LATENCY_TIMER;
 		/* 安全复位：保留在途 IN DMA (jtag_write_busy) 与 Reset 之后到达的新 OUT 包，避免直接 jtag_init() 踩乱 DMA */
-		usbhs_irq_mask_fast();
+		ftdi_usb_irq_lock();
 		*(uint16_t *)&jtag_resp_buf[jtag_fill_idx][0] = STATUS_WORD;
 		jtag_resp_size = 2;
 		mpsse_reset();
@@ -829,29 +836,29 @@ void ftdi_poll_pending_ctrl(void)
 		if (!jtag_out_armed && !jtag_out_full[jtag_out_rx_idx]) {
 			jtag_out_start(0);
 		}
-		usbhs_irq_unmask_fast();
+		ftdi_usb_irq_unlock();
 	}
 	if (mask & CTRL_PEND_JTAG_BITMODE) {
-		usbhs_irq_mask_fast();
+		ftdi_usb_irq_lock();
 		mpsse_reset();
 		if (jtag_bm == 0x02U) {
 			jtag_setup();
 		} else {
 			jtag_exit();
 		}
-		usbhs_irq_unmask_fast();
+		ftdi_usb_irq_unlock();
 	}
 	if (!(mask & CTRL_PEND_JTAG_RESET_SIO)) {
 		if (mask & CTRL_PEND_JTAG_PURGE_RX) {
 			/* 仅清空未提交的填充缓冲，不干扰另一槽位在途 IN DMA (jtag_write_busy) */
-			usbhs_irq_mask_fast();
+			ftdi_usb_irq_lock();
 			*(uint16_t *)&jtag_resp_buf[jtag_fill_idx][0] = STATUS_WORD;
 			jtag_resp_size = 2;
-			usbhs_irq_unmask_fast();
+			ftdi_usb_irq_unlock();
 		}
 		if (mask & CTRL_PEND_JTAG_PURGE_TX) {
 			/* 对齐 FT2232H：仅清空 PURGE_TX 之前的未消费 OUT 缓冲与命令解析状态机，保留时钟/分频/Loopback/GPIO 配置 */
-			usbhs_irq_mask_fast();
+			ftdi_usb_irq_lock();
 			mpsse_purge_tx();
 			uint32_t cur_gen = jtag_out_purge_gen;
 			for (uint8_t i = 0; i < 2U; i++) {
@@ -871,10 +878,10 @@ void ftdi_poll_pending_ctrl(void)
 			if (!jtag_out_armed && !jtag_out_full[jtag_out_rx_idx]) {
 				jtag_out_start(0);
 			}
-			usbhs_irq_unmask_fast();
+			ftdi_usb_irq_unlock();
 		}
 	}
-#if (FTDI_DEV != FT232H)
+#if (FTDI_DEV != FT232H) && !defined(FTDI_NO_UART_CHB)
 	if (mask & CTRL_PEND_UART_RESET_SIO) {
 		ftdevs[1].timeout = time_ms + DEFAULT_FTDI_LATENCY_TIMER;
 		cdc_uart_purge(1, 1);
@@ -910,9 +917,7 @@ void ftdi_poll_pending_reset(void)
 	pending_reset_mode = 0;
 
 	if (mode == 2) {
-		RCC_APB1PeriphClockCmd(RCC_APB1Periph_PWR | RCC_APB1Periph_BKP, ENABLE);
-		PWR_BackupAccessCmd(ENABLE);
-		BKP_WriteBackupRegister(BKP_DR1, SIO_JUMP_BOOTLOADER_MAGIC);
+		ftdi_port_set_bl_flag(SIO_JUMP_BOOTLOADER_MAGIC);
 	}
 	/* 主动断开 USB 并短延时，确保主机检测到干净热拔插 */
 	usbd_deinitialize(0);
@@ -1034,16 +1039,18 @@ int usbd_ftdi_vendor_handler(uint8_t busid,struct usb_setup_packet *setup, uint8
 			ftdi_fill_version_info(vcmd_resp_buf);
 			eeprom_buf = (uint16_t)vcmd_resp_buf[off] |
 			             ((uint16_t)vcmd_resp_buf[off + 1U] << 8);
+#if FTDI_HAS_BKP_DIAG
 		}else if(setup->wIndex == XLINK_EE_DIAG_WDG_CNT_WORD){
-			eeprom_buf = BKP_ReadBackupRegister(BKP_DR3);
+			eeprom_buf = ftdi_port_read_bkp_diag(0U);
 		}else if(setup->wIndex == XLINK_EE_DIAG_WDG_FRAME_WORD){
-			eeprom_buf = BKP_ReadBackupRegister(BKP_DR4);
+			eeprom_buf = ftdi_port_read_bkp_diag(1U);
 		}else if(setup->wIndex == XLINK_EE_DIAG_WDG_STAT_WORD){
-			eeprom_buf = BKP_ReadBackupRegister(BKP_DR5);
+			eeprom_buf = ftdi_port_read_bkp_diag(2U);
 		}else if(setup->wIndex == XLINK_EE_DIAG_WDG_BUDGET_WORD){
-			eeprom_buf = BKP_ReadBackupRegister(BKP_DR6);
+			eeprom_buf = ftdi_port_read_bkp_diag(3U);
 		}else if(setup->wIndex == XLINK_EE_DIAG_SPI_TMO_WORD){
 			eeprom_buf = (g_jtag_spi_tmo_cnt > 0xFFFFU) ? 0xFFFFU : (uint16_t)g_jtag_spi_tmo_cnt;
+#endif
 #endif
 		}else{
 			eeprom_buf = 0;
@@ -1133,7 +1140,7 @@ int usbd_ftdi_vendor_handler(uint8_t busid,struct usb_setup_packet *setup, uint8
 	case SIO_SET_BAUDRATE_REQUEST:
 		USB_LOG_INFO("SIO_SET_BAUDRATE_REQUEST: type %02x request %02x, value %04x, index %04x, length %04x\n",
 			setup->bmRequestType, setup->bRequest, setup->wValue, setup->wIndex, setup->wLength);
-#if (FTDI_DEV != FT232H)
+#if (FTDI_DEV != FT232H) && !defined(FTDI_NO_UART_CHB)
 		if (port == 2) {
 			static const uint8_t frac8[8] = {0, 4, 2, 1, 3, 5, 6, 7};
 			uint32_t divisor   = (uint32_t)(setup->wValue & 0x3FFFU);
@@ -1157,7 +1164,7 @@ int usbd_ftdi_vendor_handler(uint8_t busid,struct usb_setup_packet *setup, uint8
 	case SIO_SET_DATA_REQUEST:
 		USB_LOG_INFO("SIO_SET_DATA_REQUEST: type %02x request %02x, value %04x, index %04x, length %04x\n",
 			setup->bmRequestType, setup->bRequest, setup->wValue, setup->wIndex, setup->wLength);
-#if (FTDI_DEV != FT232H)
+#if (FTDI_DEV != FT232H) && !defined(FTDI_NO_UART_CHB)
 		if (port == 2) {
 			/**
 			 * D0-D7 databits  BITS_7=7, BITS_8=8
@@ -1290,6 +1297,21 @@ static void extra_in_callback(uint8_t busid, uint8_t ep, uint32_t nbytes)
 	dap_transport_on_tx_done_isr(busid, EXTRA_IN_EP);
 }
 
+#if FTDI_HAS_DAP_WINUSB_NOTIFY
+static void extra_winusb_notify_handler(uint8_t busid, uint8_t event, void *arg)
+{
+	extra_usb_busid = busid;
+	if (event == USBD_EVENT_SET_INTERFACE) {
+		dap_transport_on_set_interface();
+	} else if (event == USBD_EVENT_CLR_HALT) {
+		uint8_t ep = (uint8_t)(uintptr_t)arg;
+		if (ep == EXTRA_OUT_EP || ep == EXTRA_IN_EP) {
+			dap_transport_on_clr_halt(ep);
+		}
+	}
+}
+#endif
+
 static struct usbd_endpoint extra_out_ep = {
 	.ep_addr = EXTRA_OUT_EP,
 	.ep_cb   = extra_out_callback
@@ -1314,6 +1336,7 @@ static volatile uint8_t  g_usb_suspended   = 0U;
 static volatile uint32_t g_usb_event_ts_ms = 0U;
 static volatile uint32_t g_usb_session_gen = 0U;
 
+#if FTDI_HAS_USBHS_REG_SNAP
 volatile uint32_t g_usbhs_wdg_recoveries   = 0U;
 volatile uint16_t g_usbhs_wdg_last_frame   = 0U;
 volatile uint8_t  g_usbhs_wdg_last_mis_st  = 0U;
@@ -1331,12 +1354,7 @@ void ftdi_usbhs_sof_wdg_poll(void)
 #if defined(FTDI_ENABLE_EEPROM_EXT_CMD) && (FTDI_ENABLE_EEPROM_EXT_CMD == 1)
 	if (pending_diag_clear) {
 		pending_diag_clear = 0U;
-		RCC_APB1PeriphClockCmd(RCC_APB1Periph_PWR | RCC_APB1Periph_BKP, ENABLE);
-		PWR_BackupAccessCmd(ENABLE);
-		BKP_WriteBackupRegister(BKP_DR3, 0U);
-		BKP_WriteBackupRegister(BKP_DR4, 0U);
-		BKP_WriteBackupRegister(BKP_DR5, 0U);
-		BKP_WriteBackupRegister(BKP_DR6, 0U);
+		ftdi_port_clear_bkp_diag();
 		g_jtag_spi_tmo_cnt = 0U;
 	}
 #endif
@@ -1465,6 +1483,7 @@ void ftdi_usbhs_sof_wdg_poll(void)
 	NVIC_SystemReset();
 #endif
 }
+#endif /* FTDI_HAS_USBHS_REG_SNAP */
 
 static void usbd_event_handler(uint8_t busid, uint8_t event)
 {
@@ -1487,7 +1506,9 @@ static void usbd_event_handler(uint8_t busid, uint8_t event)
 			#elif FTDI_DEV==FT2232H||FTDI_DEV==FT4232H
 			ftdevs[1].timeout = 0;
 			ftdevs[1].latency_timer = DEFAULT_FTDI_LATENCY_TIMER;
+			#if !defined(FTDI_NO_UART_CHB)
 			cdc_uart_reset(busid);
+			#endif
 			#if defined(FTDI_EXTRA_INTF_WINUSB)
 			dap_transport_reset();
 			#endif
@@ -1537,7 +1558,9 @@ static void usbd_event_handler(uint8_t busid, uint8_t event)
 			jtag_in_submit(busid, 0);
 			#if FTDI_DEV==FT232H
 			#elif FTDI_DEV==FT2232H||FTDI_DEV==FT4232H
+			#if !defined(FTDI_NO_UART_CHB)
 			cdc_uart_configured(busid);
+			#endif
 			#if defined(FTDI_EXTRA_INTF_HID)
 			usbd_ep_start_read(busid, EXTRA_OUT_EP, extra_rx_buf, HID_EP_MPS);
 			#elif defined(FTDI_EXTRA_INTF_WINUSB)
@@ -1621,10 +1644,13 @@ struct usbd_interface *usbd_ftdi_init_intf(uint8_t busid, struct usbd_interface 
 }
 
 
+#if defined(FTDI_NO_UART_CHB) && (FTDI_DEV != FT232H)
+static struct usbd_interface uart_dummy_intf;
+#endif
+
 void usb_dc_user_init(uint8_t busid, uintptr_t reg_base)
 {
-	/* 预先使能 PWR/BKP 时钟，确保 EP0 扩展诊断读取 BKP_DR3..DR6 时无需在 ISR 中改写 RCC */
-	RCC_APB1PeriphClockCmd(RCC_APB1Periph_PWR | RCC_APB1Periph_BKP, ENABLE);
+	ftdi_port_init_bkp();
 	jtag_init();
 
 #ifdef CONFIG_USBDEV_ADVANCE_DESC
@@ -1633,7 +1659,7 @@ void usb_dc_user_init(uint8_t busid, uintptr_t reg_base)
     usbd_desc_register(busid, cdc_descriptor);
 #endif
 
-#if defined(FTDI_SWAP_PORT_AB) && (FTDI_SWAP_PORT_AB == 1) && (FTDI_DEV != FT232H)
+#if defined(FTDI_SWAP_PORT_AB) && (FTDI_SWAP_PORT_AB == 1) && (FTDI_DEV != FT232H) && !defined(FTDI_NO_UART_CHB)
 	/* Port A (Intf 0): UART, Port B (Intf 1): JTAG/MPSSE */
 	cdc_uart_init(busid, UART_INTF, UART_OUT_EP, UART_IN_EP);
 	usbd_add_interface(busid, usbd_ftdi_init_intf(busid, &jtag_intf));
@@ -1646,8 +1672,13 @@ void usb_dc_user_init(uint8_t busid, uintptr_t reg_base)
 	usbd_add_endpoint(busid, &jtag_in_ep);
 
 #if (FTDI_DEV != FT232H)
+#if defined(FTDI_NO_UART_CHB)
+	/* Port B (Intf 1): 无硬件 UART 占位接口（保留 EP0 vendor 请求响应） */
+	usbd_add_interface(busid, usbd_ftdi_init_intf(busid, &uart_dummy_intf));
+#else
 	/* Port B (Intf 1): UART */
 	cdc_uart_init(busid, UART_INTF, UART_OUT_EP, UART_IN_EP);
+#endif
 #endif
 #endif
 
@@ -1661,6 +1692,9 @@ void usb_dc_user_init(uint8_t busid, uintptr_t reg_base)
 #elif defined(FTDI_EXTRA_INTF_WINUSB)
 	/* Interface 2: Bulk WinUSB (MS OS 2.0, CMSIS-DAP v2 ready) */
 	memset(&extra_intf, 0, sizeof(extra_intf));
+#if FTDI_HAS_DAP_WINUSB_NOTIFY
+	extra_intf.notify_handler = extra_winusb_notify_handler;
+#endif
 	usbd_add_interface(busid, &extra_intf);
 	usbd_add_endpoint(busid, &extra_out_ep);
 	usbd_add_endpoint(busid, &extra_in_ep);

@@ -75,7 +75,7 @@ set(SRC_FILES
 "${CMAKE_CURRENT_SOURCE_DIR}/User/usbd_ftdi/cherryusb_port.c"
 "${COMMON_DIR}/usbd_ftdi/ftdi_eeprom.c"
 "${CMAKE_CURRENT_SOURCE_DIR}/User/usbd_ftdi/ftdi_mpsse.c"
-"${CMAKE_CURRENT_SOURCE_DIR}/User/usbd_ftdi/usbd_ftdi.c"
+"${COMMON_DIR}/usbd_ftdi/usbd_ftdi.c"
 "${CMAKE_CURRENT_SOURCE_DIR}/User/cherryrb/chry_ringbuffer.c"
 "${CMAKE_CURRENT_SOURCE_DIR}/User/ch32v30x_it.c"
 "${CMAKE_CURRENT_SOURCE_DIR}/User/flash.c"

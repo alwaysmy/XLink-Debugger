@@ -90,7 +90,7 @@ if(BOARD_PROFILE STREQUAL "GD32F350G8")
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/CherryUSB/core/usbd_core.c"
         "${COMMON_DIR}/usbd_ftdi/ftdi_eeprom.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/User/usbd_ftdi/ftdi_mpsse.c"
-        "${CMAKE_CURRENT_SOURCE_DIR}/User/usbd_ftdi/usbd_ftdi.c"
+        "${COMMON_DIR}/usbd_ftdi/usbd_ftdi.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/User/gd32_platform.c"
     )
     if(FTDI_EXTRA_INTF STREQUAL "WINUSB")

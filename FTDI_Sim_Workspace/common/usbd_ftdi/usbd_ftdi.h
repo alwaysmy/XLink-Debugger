@@ -4,6 +4,7 @@
 #include "main.h"
 #include "usb_config.h"
 #include "ftdi_dev_cfg.h"
+#include "ftdi_usb_port.h"
 
 
 #define DEFAULT_FTDI_LATENCY_TIMER 16 //固定设计16ms超时
@@ -20,7 +21,43 @@
 #define USB_FS_PACKET_SIZE 64
 
 extern volatile uint16_t g_usb_mps;
+extern uint8_t jtag_resp_buf[2][FTDI_JTAG_IN_BUF_SIZE];
+extern volatile uint8_t jtag_fill_idx;
+extern volatile int jtag_resp_size;
 int ftdi_jtag_ctrl_pending(void);
+void jtag_write(uint8_t byte);
+void jtag_write_bulk(const uint8_t *src, int len);
+
+/* 热路径内联 1B / 4B 响应回写：不跨包边界且未满时零函数调用直接落盘 */
+static inline void jtag_write_fast(uint8_t byte)
+{
+    int sz = jtag_resp_size;
+    uint32_t mps = g_usb_mps;
+    uint32_t off = (uint32_t)sz & (mps - 1U);
+    if (off != 0U && (sz + 1) < (int)(mps * 2U)) {
+        jtag_resp_buf[jtag_fill_idx][sz] = byte;
+        jtag_resp_size = sz + 1;
+        return;
+    }
+    jtag_write(byte);
+}
+
+static inline void jtag_write_bulk4_fast(const uint8_t *src)
+{
+    int sz = jtag_resp_size;
+    uint32_t mps = g_usb_mps;
+    uint32_t off = (uint32_t)sz & (mps - 1U);
+    if (off != 0U && (off + 4U) <= mps && (sz + 4) < (int)(mps * 2U)) {
+        uint8_t *dst = &jtag_resp_buf[jtag_fill_idx][sz];
+        dst[0] = src[0];
+        dst[1] = src[1];
+        dst[2] = src[2];
+        dst[3] = src[3];
+        jtag_resp_size = sz + 4;
+        return;
+    }
+    jtag_write_bulk(src, 4);
+}
 
 /******************************************/
 #define FT2232H_PID 0x6010
@@ -91,25 +128,45 @@ int ftdi_jtag_ctrl_pending(void);
 #define SIO_WRITE_EEPROM_REQUEST      0x91 /* 写入请求，不实现 */
 #define SIO_ERASE_EEPROM_REQUEST      0x92 /* 擦除请求，不实现 */
 
+/* 历史私有 EP0 请求 0x93/0x94/0x95 开关：
+ * 默认关闭 (0)——本机 ftdibus.sys v2.12.36.20 静态分析证实 bRequest=0x93 (0x14000b936)
+ * 与 0x95 (0x14000bb0c) 已被 FTDI 官方驱动内部占用，且 D2XX 驱动不允许调用方自由指定 bRequest。 */
 #ifndef FTDI_ENABLE_LEGACY_EP0_93_95
 #define FTDI_ENABLE_LEGACY_EP0_93_95  0
 #endif
 
+/* 历史 MPSSE 带内 0xF0 管理指令开关：
+ * 默认关闭 (0)——严格按 FTDI AN_108 §3.1，未知高位指令应立即回 0xFA <op> 而不吞后续字节，
+ * 且带内通道依赖先切入 MPSSE 模式；现已迁移至 D2XX 官方公开 API FT_ReadEE/FT_WriteEE 超越界地址通道。 */
 #ifndef FTDI_ENABLE_MPSSE_CUSTOM_F0
 #define FTDI_ENABLE_MPSSE_CUSTOM_F0   0
 #endif
 
+/* D2XX 官方公开 API FT_ReadEE (0x90) / FT_WriteEE (0x91) EEPROM 超越界扩展通道开关：
+ * 默认开启 (1)——经 A7_CH32V305 实机 + ftd2xx.dll v3.2.21.1 / ftdibus.sys v2.12.36.20 实测验证：
+ *   - 真实 FT2232H/FT232H EEPROM 仅占 0x0000..0x007F (128 words)，ftdibus.sys 将 16-bit wIndex 原样透传；
+ *   - 公开标准 API、全芯片型号/全平台通用、纯 EP0 控制传输，不切换/不打断 MPSSE/JTAG/UART 数据通路；
+ *   - 注：未文档化的 FT_VendorCmd* (0x20..0x23) 已被实测证实遭 ftdibus.sys 入口 bcdDevice 白名单
+ *     (0x14000bce2) 拦截 FT2232H(0x0700)/FT232H(0x0900) 返回 FT_IO_ERROR(4)，故不予保留。 */
 #ifndef FTDI_ENABLE_EEPROM_EXT_CMD
 #define FTDI_ENABLE_EEPROM_EXT_CMD    1
 #endif
 
-/* XLinkStudio D2XX FT_ReadEE/FT_WriteEE 扩展管理地址（与 CH32 App V2.x 完全一致） */
-#define XLINK_EE_INFO_BASE_WORD       0x5A00U
+#define XLINK_EE_INFO_BASE_WORD       0x5A00U /* FT_ReadEE(0x5A00..0x5A07) -> 8 words = 16B 版本帧 */
 #define XLINK_EE_INFO_WORD_COUNT      8U
-#define XLINK_EE_JUMP_BL_WORD         0x5AA5U
+#define XLINK_EE_DIAG_WDG_CNT_WORD    0x5A10U /* FT_ReadEE -> BKP_DR3: SOF 看门狗累计触发次数 */
+#define XLINK_EE_DIAG_WDG_FRAME_WORD  0x5A11U /* FT_ReadEE -> BKP_DR4: 最后冻结 FRAME_NO */
+#define XLINK_EE_DIAG_WDG_STAT_WORD   0x5A12U /* FT_ReadEE -> BKP_DR5: (SUSPEND<<8)|MIS_ST */
+#define XLINK_EE_DIAG_WDG_BUDGET_WORD 0x5A13U /* FT_ReadEE -> BKP_DR6: 跨复位连续自动恢复计数 */
+#define XLINK_EE_DIAG_SPI_TMO_WORD    0x5A14U /* FT_ReadEE -> JTAG SPI 短包超时计数(饱和16位) */
+#define XLINK_EE_DIAG_CLEAR_WORD      0x5A1FU /* FT_WriteEE(0x5A1F, 0xC1EA) -> 清零 BKP_DR3..DR6 诊断记录 */
+#define XLINK_EE_DIAG_CLEAR_VAL       0xC1EAU
+#define XLINK_EE_JUMP_BL_WORD         0x5AA5U /* FT_WriteEE(0x5AA5, 0xB007) -> 进 Bootloader */
 #define XLINK_EE_JUMP_BL_VAL          0xB007U
-#define XLINK_EE_SYS_RESET_WORD       0x5AA4U
+#define XLINK_EE_SYS_RESET_WORD       0x5AA4U /* FT_WriteEE(0x5AA4, 0x5253) -> 软复位 */
 #define XLINK_EE_SYS_RESET_VAL        0x5253U
+
+extern volatile uint32_t g_jtag_spi_tmo_cnt;
 
 #define SIO_JUMP_BOOTLOADER_REQUEST   0x93 /* [已停用，受 FTDI_ENABLE_LEGACY_EP0_93_95 控制] */
 #define SIO_JUMP_BOOTLOADER_MAGIC     0x5AA5 /* 安全验证值 */
@@ -158,6 +215,7 @@ int ftdi_jtag_ctrl_pending(void);
 extern uint16_t ftdi_eeprom_info[];
 void ftdi_eeprom_init(const char *sn6);
 uint32_t ftdi_uid_hash32(void);
+void ftdi_fill_version_info(uint8_t resp[16]);
 void ftdi_request_bootloader_jump(void);
 
 extern void ftdev_init();
