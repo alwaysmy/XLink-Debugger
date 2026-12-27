@@ -3,7 +3,7 @@
 基于 **WCH CH32V305 / CH32V307** 内置 USB 2.0 High-Speed (480 Mbps) PHY 与 CherryUSB 实现的单芯片三合一高速调试仿真方案，免外部 FTDI 芯片，直接兼容官方 Windows/Linux FTDI D2XX/VCP 驱动、**Xilinx Vivado (2018.3 / 2023.1)**、**Vitis/XSDB**、**OpenOCD**、**pyOCD** 及 **Keil / IAR / probe-rs**。
 
 > **当前主线工程目录**：[FTDI_Sim_Workspace/](./FTDI_Sim_Workspace/)（当前版本 **v1.8.1**）
-> **预编译固件与上位机下载**：[GitHub Releases](https://github.com/alwaysmy/CH32V30x_FT2232H_XilinxJtagCable/releases/latest)
+> **预编译固件与上位机下载**：[GitHub Releases](https://github.com/alwaysmy/XLink-Debugger/releases/latest)
 
 ## 核心特性
 
@@ -16,6 +16,8 @@
 - **Channel C (`MI_02`) — 原生免驱 CMSIS-DAP v2.1 (`SPI2` 双线硬件加速)**：
   - 支持通过 `FTDI_EXTRA_INTF=WINUSB|HID` 追加 `MI_02`（Windows 10/11 MS OS 2.0 免驱），与 FTDI 双通道零冲突共存；同步支持 USB Full-Speed (12 Mbps) 动态回退。
   - 硬件双线加速（`PB13=SWCLK`、`PB15=SWDIO` 经 `330~470 Ω` 串阻接目标 `SWDIO`、`PB14=SWDIO_IN`、`PB12=SWD_nRST`）+ 8 深度 USB HS 非阻塞流水线 + 无 `fence.i` 突发优化：标称 `144 MHz / 36 MHz SWCLK` 异步 Overlapped WinUSB 实测 **读 `1.88 MB/s` / 写 `2.03 MB/s`**（`168 MHz / 42 MHz` 达 **读 `2.24 MB/s` / 写 `2.16 MB/s`**），支持与 30 MHz JTAG 和 1 Mbps UART **三路满载并发零误码**。
+- **自定义 wchlinkex（WCH-LinkE 协议支持，待合入多合一主线）**：
+  - 独立实现已完成（用于 WCH 青稞 RISC-V MCU 调试与下载），后续将缝合进 XLink 多合一固件中。
 - **Bootloader V2.1.1 免驱 WinUSB IAP + 双重防变砖护卫**：
   - 采用 PID **`4348:55E1`** + MS OS 1.0 WCID 自动绑定 Windows 原生 `WINUSB.SYS`（彻底告别 CH375 驱动与旧版 `WCHIAPToolCLI.exe`）。
   - 内置 12.8 s IWDG 看门狗（装甲 A）与 `BKP_DR1/DR2` 一次性试启动 + 3 次崩溃自动回退（装甲 B），刷写中断或坏固件永不变砖；基于 CH32 96-bit 硬件 UID 自动派生唯一 USB/EEPROM 序列号，多台同插零冲突。
