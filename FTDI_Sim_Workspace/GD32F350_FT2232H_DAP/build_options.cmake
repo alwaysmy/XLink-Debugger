@@ -40,6 +40,9 @@ set(OC_TEST_MHZ "0" CACHE STRING "Optional MCU overclock frequency in MHz (0=144
 set(GD32_SYSCLK_MHZ "0" CACHE STRING "Optional GD32F350 SYSCLK in MHz (0=use board_cfg.h default, 96, 120, 144, 168)")
 set_property(CACHE GD32_SYSCLK_MHZ PROPERTY STRINGS 0 96 120 144 168)
 
+# 4c. 高速带读时序优化（面向电平转换器/长排线）：默认 OFF
+option(JTAG_SPI_RX_HALF_SPEED "Step down SPI prescaler by 1 notch (e.g. 30->15MHz) on RX-enabled commands while keeping TX-only full speed" OFF)
+
 # 6. USART3 (PB10) 调试日志输出开关：OFF (生产推荐) | ON
 option(DEBUGPRINT_ENABLE "Enable USART3 debug printf output" OFF)
 
@@ -85,6 +88,12 @@ if(USE_HWSPI)
     add_compile_definitions(USE_HWSPI=1)
 else()
     add_compile_definitions(USE_HWSPI=0)
+endif()
+
+if(JTAG_SPI_RX_HALF_SPEED)
+    add_compile_definitions(JTAG_SPI_RX_HALF_SPEED=1)
+else()
+    add_compile_definitions(JTAG_SPI_RX_HALF_SPEED=0)
 endif()
 
 if(NOT OC_TEST_MHZ STREQUAL "0")

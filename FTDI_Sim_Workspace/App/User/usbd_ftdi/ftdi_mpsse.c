@@ -783,10 +783,17 @@ static void spi1_update_prescaler(uint32_t req_hz)
 
 static void spi1_dma_burst(const uint8_t *tx_buf, uint8_t *rx_buf, uint16_t len, uint8_t lsb_first, uint8_t sck_only)
 {
+	uint16_t eff_psc = spi1_prescaler;
+#if defined(JTAG_SPI_RX_HALF_SPEED) && (JTAG_SPI_RX_HALF_SPEED == 1)
+	/* 读写分离时钟优化：纯写 (0x19) 维持满速，带读 (0x39 等) 在最高档自动降半档换取翻倍 TDO 往返余量 */
+	if (rx_buf != NULL && eff_psc == SPI_BaudRatePrescaler_4) {
+		eff_psc = SPI_BaudRatePrescaler_8;
+	}
+#endif
 	/* 1. 保持 TCK=0 并复用常驻 SPI1 配置 (直接比对硬件 CTLR1/CTLR2，免疫 DAP/外部改写) */
 	TCK_PORT->BCR = TCK_MASK;
 	uint16_t want_ctlr1 = (uint16_t)(SPI_Mode_Master | SPI_DataSize_8b | SPI_CPOL_Low | SPI_CPHA_1Edge |
-	                                 SPI_NSS_Soft | 0x0100U | spi1_prescaler |
+	                                 SPI_NSS_Soft | 0x0100U | eff_psc |
 	                                 (lsb_first ? SPI_FirstBit_LSB : SPI_FirstBit_MSB));
 	if (JTAG_HWSPI->CTLR1 != (uint16_t)(want_ctlr1 | 0x0040U) || JTAG_HWSPI->CTLR2 != 0U) {
 		JTAG_HWSPI->CTLR1 &= (uint16_t)(~0x0040U);

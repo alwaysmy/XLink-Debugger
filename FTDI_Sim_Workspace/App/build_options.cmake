@@ -40,6 +40,9 @@ option(USE_HWSPI "Enable hardware SPI+DMA JTAG acceleration" ON)
 # 4b. 硬件 SPI 分频严格不超频模式：OFF (默认 144 MHz 主频就近靠挡，30MHz->36MHz 压榨吞吐) | ON (非超频时自动切至 120 MHz 主频，严格 <= 请求频率且精确命中 30/15/7.5/3.75/1.875 MHz，适合带 245 缓冲器/长线/慢速目标板)
 option(JTAG_SPI_STRICT_FREQ "Run at 120 MHz (when OC_TEST_MHZ=0) and never exceed requested JTAG TCK frequency in hardware SPI prescaler" OFF)
 
+# 4c. 高速带读时序优化（面向电平转换器/长排线）：默认 OFF
+option(JTAG_SPI_RX_HALF_SPEED "Step down SPI prescaler by 1 notch (e.g. 30->15MHz) on RX-enabled commands while keeping TX-only full speed" OFF)
+
 # 5. 可选 PLL2 超频测试主频 (MHz)：0 (默认 144 MHz 生产主频) | 168 | 192 | 216
 set(OC_TEST_MHZ "0" CACHE STRING "Optional MCU overclock frequency in MHz (0=144MHz default, 168, 192, 216)")
 
@@ -94,6 +97,12 @@ if(JTAG_SPI_STRICT_FREQ)
     add_compile_definitions(JTAG_SPI_STRICT_FREQ=1)
 else()
     add_compile_definitions(JTAG_SPI_STRICT_FREQ=0)
+endif()
+
+if(JTAG_SPI_RX_HALF_SPEED)
+    add_compile_definitions(JTAG_SPI_RX_HALF_SPEED=1)
+else()
+    add_compile_definitions(JTAG_SPI_RX_HALF_SPEED=0)
 endif()
 
 if(OC_TEST_MHZ STREQUAL "0")

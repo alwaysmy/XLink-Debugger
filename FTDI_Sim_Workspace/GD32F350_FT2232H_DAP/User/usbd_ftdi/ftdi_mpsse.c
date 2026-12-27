@@ -839,11 +839,18 @@ static void spi1_dma_burst(const uint8_t *tx_buf, uint8_t *rx_buf, uint16_t len,
 	if (len == 0U) {
 		return;
 	}
+	uint32_t eff_psc = spi1_prescaler;
+#if defined(JTAG_SPI_RX_HALF_SPEED) && (JTAG_SPI_RX_HALF_SPEED == 1)
+	/* 读写分离时钟优化：纯写 (0x19) 维持满速 30MHz，带读 (0x39 等) 在最高档自动降半档 (15MHz) 换取翻倍 TDO 往返余量 */
+	if (rx_buf != NULL && eff_psc == SPI_PSC_4) {
+		eff_psc = SPI_PSC_8;
+	}
+#endif
 	/* 1. 先配置并使能 SPI0 (保持 PA5/PA7 为 GPIO 且 TCK=0，消除切引脚毛刺) */
 	GPIO_BC(GPIOA) = (1UL << GPIO_TCK);
 	SPI_CTL0(SPI0) = SPI_MASTER | SPI_TRANSMODE_FULLDUPLEX | SPI_FRAMESIZE_8BIT |
 	                 SPI_CK_PL_LOW_PH_1EDGE | SPI_NSS_SOFT | SPI_CTL0_SWNSS |
-	                 spi1_prescaler | (lsb_first ? SPI_ENDIAN_LSB : SPI_ENDIAN_MSB);
+	                 eff_psc | (lsb_first ? SPI_ENDIAN_LSB : SPI_ENDIAN_MSB);
 	(void)SPI_DATA(SPI0);
 	(void)SPI_STAT(SPI0);
 	SPI_CTL0(SPI0) |= SPI_CTL0_SPIEN;
