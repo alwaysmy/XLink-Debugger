@@ -723,6 +723,14 @@ static uint8_t tck_fast_nops = 0; /* 0x4B 高速路径半周期微调 NOP 数，
 static uint8_t spi_dummy_tx = 0xFF;
 static uint16_t spi1_prescaler = SPI_BaudRatePrescaler_8; /* 默认 18 MHz (144MHz / 8) */
 static uint8_t spi1_hw_ready = 1;
+#ifndef JTAG_SPI_HSRXEN
+#define JTAG_SPI_HSRXEN 1
+#endif
+#if (JTAG_SPI_HSRXEN == 1)
+static uint8_t spi1_hscr_probed = 0;
+static uint8_t spi1_hscr_remap = 0;  /* 1 = 新批次 (HSRXEN 可读且 BR[2:0] 重映射为 /2../9) */
+static uint16_t spi1_cur_hscr = 0xFFFFU;
+#endif
 
 static void spi1_update_prescaler(uint32_t req_hz)
 {
@@ -792,12 +800,48 @@ static void spi1_dma_burst(const uint8_t *tx_buf, uint8_t *rx_buf, uint16_t len,
 #endif
 	/* 1. 保持 TCK=0 并复用常驻 SPI1 配置 (直接比对硬件 CTLR1/CTLR2，免疫 DAP/外部改写) */
 	TCK_PORT->BCR = TCK_MASK;
+	uint16_t hw_psc = eff_psc;
+#if (JTAG_SPI_HSRXEN == 1)
+	uint16_t want_hscr = 0U;
+	if (!spi1_hscr_probed) {
+		/* 运行时探测 CH32V30x 硅片批次：
+		 * 批号倒数第 6 位不为 0 的新批次中 SPIx_HSCR.HSRXEN 可读可写，且置 1 后 BR[2:0] 重映射为 /2../9；
+		 * 老批次 HSRXEN 为只写 (读回 0)，BR[2:0] 维持标准 /2../256。 */
+		JTAG_HWSPI->CTLR1 &= (uint16_t)(~0x0040U);
+		JTAG_HWSPI->HSCR = SPI_HSCR_HSRXEN;
+		spi1_hscr_remap = ((JTAG_HWSPI->HSCR & SPI_HSCR_HSRXEN) != 0U) ? 1U : 0U;
+		JTAG_HWSPI->HSCR = 0U;
+		spi1_cur_hscr = 0U;
+		spi1_hscr_probed = 1U;
+	}
+	/* 仅在高速档 (/4=36/30MHz, /8=18/15MHz) 开启 HSRXEN=1 (+0.5 tSCK MISO 建立余量)；
+	 * 低速档 (<=9MHz) 关闭 HSRXEN=0 以保留标准 /16../256 分频表。 */
+	if (eff_psc == SPI_BaudRatePrescaler_4) {
+		want_hscr = SPI_HSCR_HSRXEN;
+		if (spi1_hscr_remap) {
+			hw_psc = 0x0010U; /* 新批次 HSRXEN=1: BR=010 -> FPCLK/4 */
+		}
+	} else if (eff_psc == SPI_BaudRatePrescaler_8) {
+		want_hscr = SPI_HSCR_HSRXEN;
+		if (spi1_hscr_remap) {
+			hw_psc = 0x0030U; /* 新批次 HSRXEN=1: BR=110 -> FPCLK/8 */
+		}
+	}
+#endif
 	uint16_t want_ctlr1 = (uint16_t)(SPI_Mode_Master | SPI_DataSize_8b | SPI_CPOL_Low | SPI_CPHA_1Edge |
-	                                 SPI_NSS_Soft | 0x0100U | eff_psc |
+	                                 SPI_NSS_Soft | 0x0100U | hw_psc |
 	                                 (lsb_first ? SPI_FirstBit_LSB : SPI_FirstBit_MSB));
-	if (JTAG_HWSPI->CTLR1 != (uint16_t)(want_ctlr1 | 0x0040U) || JTAG_HWSPI->CTLR2 != 0U) {
+	if (JTAG_HWSPI->CTLR1 != (uint16_t)(want_ctlr1 | 0x0040U) || JTAG_HWSPI->CTLR2 != 0U
+#if (JTAG_SPI_HSRXEN == 1)
+	    || spi1_cur_hscr != want_hscr
+#endif
+	    ) {
 		JTAG_HWSPI->CTLR1 &= (uint16_t)(~0x0040U);
 		JTAG_HWSPI->CTLR2 = 0;
+#if (JTAG_SPI_HSRXEN == 1)
+		JTAG_HWSPI->HSCR = want_hscr;
+		spi1_cur_hscr = want_hscr;
+#endif
 		JTAG_HWSPI->CTLR1 = want_ctlr1;
 		(void)JTAG_HWSPI->DATAR;
 		(void)JTAG_HWSPI->STATR;

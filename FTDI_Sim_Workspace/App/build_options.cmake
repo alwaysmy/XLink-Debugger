@@ -43,6 +43,9 @@ option(JTAG_SPI_STRICT_FREQ "Run at 120 MHz (when OC_TEST_MHZ=0) and never excee
 # 4c. 高速带读时序优化（面向电平转换器/长排线）：默认 OFF
 option(JTAG_SPI_RX_HALF_SPEED "Step down SPI prescaler by 1 notch (e.g. 30->15MHz) on RX-enabled commands while keeping TX-only full speed" OFF)
 
+# 4d. CH32V30x SPIx_HSCR.HSRXEN 高速读时序扩展（MISO 采样延迟 +0.5 tSCK，显著增加 245 电平转换器往返余量，自动识别新老批次 BR[2:0] 映射）：默认 ON
+option(JTAG_SPI_HSRXEN "Enable CH32V30x SPI_HSCR.HSRXEN (+0.5 tSCK MISO setup margin) on high-speed SPI tiers with silicon-rev BR remap" ON)
+
 # 5. 可选 PLL2 超频测试主频 (MHz)：0 (默认 144 MHz 生产主频) | 168 | 192 | 216
 set(OC_TEST_MHZ "0" CACHE STRING "Optional MCU overclock frequency in MHz (0=144MHz default, 168, 192, 216)")
 
@@ -103,6 +106,12 @@ if(JTAG_SPI_RX_HALF_SPEED)
     add_compile_definitions(JTAG_SPI_RX_HALF_SPEED=1)
 else()
     add_compile_definitions(JTAG_SPI_RX_HALF_SPEED=0)
+endif()
+
+if(JTAG_SPI_HSRXEN)
+    add_compile_definitions(JTAG_SPI_HSRXEN=1)
+else()
+    add_compile_definitions(JTAG_SPI_HSRXEN=0)
 endif()
 
 if(OC_TEST_MHZ STREQUAL "0")
