@@ -9,7 +9,7 @@
 ## 1. 多串口扩展（双串口 / 三串口：FT4232H vs FT2232H + CDC-ACM）
 
 ### 1.1 USBHS 硬件端点与驱动兼容性
-- **硬件端点实锤**：根据 `CH32V307DS0.PDF` V3.8（第 2.5.22 节）与 `CH32V307EVT_V3_0` (`DEF_UEP_NUM = 16`)，CH32V305/307 的 USBHS 设备模式提供 **16 组双向端点（`UEP0..UEP15`）**（注：旧版 V2.x 手册及早期文档误写为 8 组，需将 `App/User/usbd_ftdi/usb_config.h` 中的 `USB_NUM_BIDIR_ENDPOINTS` 由 `8` 提升至 `10` 或 `16`；正式切换前建议先在现有板子上对 `EP8/EP9` 做单端点收发实测确认硅片无勘误）。
+- **硬件端点实锤**：根据 `CH32V307DS0.PDF` V3.8（第 2.5.22 节）与 `CH32V307EVT_V3_0` (`DEF_UEP_NUM = 16`)，CH32V305/307 的 USBHS 设备模式提供 **16 组双向端点（`UEP0..UEP15`）**（注：旧版 V2.x 手册及早期文档误写为 8 组；`App/User/usbd_ftdi/usb_config.h` 已在提交 `611414e` 恢复 `USB_NUM_BIDIR_ENDPOINTS = 16`，且 `CH32V307RCT6` `XL1549C1W` 已实板将 CMSIS-DAP v2 挂到 `EP9 (0x09/0x89, MPS=512)` 连续 500 次 Bulk 双向收发 `46.1 ms` 零错误通过，同时 `EP1/EP2` MPSSE 回归全绿）。
 - **FT4232H 五接口端点规划**（`VID=0x0403, PID=0x6011, bcdDevice=0x0800`，Vivado `hw_server` 原生支持）：
   - `MI_00`（Ch A — JTAG/MPSSE）：`EP1 IN (0x81)` / `EP2 OUT (0x02)`
   - `MI_01`（Ch B — UART1）：`EP3 IN (0x83)` / `EP4 OUT (0x04)`
@@ -21,7 +21,7 @@
 | 对比维度 | 方案 A：FT4232H (`PID=0x6011`)，屏蔽 Port D | 方案 B：FT2232H (`PID=0x6010`) + 标准 USB CDC-ACM |
 |---|---|---|
 | **接口布局** | `MI_00` JTAG、`MI_01` UART1、`MI_02` UART2、`MI_03` 空置、`MI_04` DAP v2 | `MI_00` JTAG、`MI_01` UART1、`MI_02+03` CDC-ACM (UART2)、`MI_04` DAP v2 |
-| **USB 端点占用** | `EP0..EP9`（10 端点，依赖 16 端点硅片实测） | `EP0..EP7`（**刚好 8 端点**，老约束也完全够用） |
+| **USB 端点占用** | `EP0..EP9`（10 端点，`EP9` 已在 CH32V307 实板通过 500× Bulk 零误码验证） | `EP0..EP7`（**刚好 8 端点**，也兼容仅 8 端点的 MCU 如 AT32F405） |
 | **是否多出假 COM 口** | 不会（FT4232H EEPROM 关闭 Port D VCP 标志，Windows 仅出 2 个 COM） | 不会（物理与描述符均仅 2 路串口） |
 | **驱动与适用场景** | 两路同构（同为 FTDI VCP / D2XX），适合 **LQFP48/64 满血版**（2/3 串口无缝切换） | UART1 走 FTDI VCP，UART2 走 Win10/11 原生免驱 `usbser.sys`，最适合 **QFN28 / 固定 2 串口版** |
 

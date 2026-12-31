@@ -29,3 +29,9 @@ __pycache__/
 # XLinkStudio C# build outputs
 FTDI_Sim_Workspace/tools/XLinkStudio/bin/
 FTDI_Sim_Workspace/tools/XLinkStudio/obj/
+
+# Local ILA bench outputs & external repro zips
+FTDI_Sim_Workspace/bench/05_PL_ILA_TEST/
+FTDI_Sim_Workspace/bench/a7_ila_vio/output/
+FTDI_Sim_Workspace/bench/*/output/ila_stress_tmp.csv
+

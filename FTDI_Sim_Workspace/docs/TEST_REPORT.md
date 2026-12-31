@@ -402,7 +402,7 @@
 ## 16. 零损失资源优化、按板型拆分链接脚本与中优先级功能实机补测（2026-12-20）
 
 ### 16.1 零损失资源优化与 Bootloader 加固
-- **`.noncacheable` 归入 `.bss`**：CH32V305/V307（QingKe V4F）无 D-Cache，置空 `App/User/usbd_ftdi/usb_config.h` 中的 `USB_NOCACHE_RAM_SECTION`（解决孤立段白占 `16,960 B` Flash 且冷启未清零的问题），同步开启 `CONFIG_USB_MEMCPY_DISABLE` 并定义 `USB_NUM_BIDIR_ENDPOINTS = 8` 精确匹配硬件端点数。
+- **`.noncacheable` 归入 `.bss`**：CH32V305/V307（QingKe V4F）无 D-Cache，置空 `App/User/usbd_ftdi/usb_config.h` 中的 `USB_NOCACHE_RAM_SECTION`（解决孤立段白占 `16,960 B` Flash 且冷启未清零的问题），同步开启 `CONFIG_USB_MEMCPY_DISABLE` 并曾按旧版手册将 `USB_NUM_BIDIR_ENDPOINTS` 设为 `8`（注：后续经 V3.8 手册与实板 `EP9` 验证确认硬件实际为 16 组双向端点，已在提交 `611414e` 恢复为 `16`）。
 - **LED 宏开关与 32 位时间戳优化**：`App/User/board_cfg.h`、`App/build_options.cmake` 与 `tools/XLinkStudio` 补齐 `LED_STATUS_ENABLE` 开关；`App/User/led_status.c` 改用 `(uint32_t)now_ms` 消除 libgcc `__udivdi3` / `__umoddi3`（省 `1,846 B` Flash）。
 - **按板型拆分链接脚本**：新增 `App/Ld/Link_V307_64K.ld`（`236K Flash / 64K RAM`）供 `BOARD_PROFILE=PMODMASTER` 使用，`A7_CH32V305` 保持 `App/Ld/Link.ld`（`108K Flash / 32K RAM`）。
 - **Bootloader IWDG 完善**：`Bootloader/User/main.c` 的 `bl_start_iwdg_armor_a()` 对齐 EmoeDAQ IAP，补齐 `RCC_LSICmd(ENABLE)` 与 `LSIRDY / PVU / RVU` 带超时等待。
@@ -805,3 +805,21 @@
 | **1. `JTAG_SPI_RX_HALF_SPEED`**（读写分离时钟） | `0x19` 纯写保持 30 MHz 满速；带读指令（如 `0x39`）在 `/4` 档自动降一挡（30→15 MHz）以换取 2× TDO 建立时间余量 | **T01–T05 全 PASS**：GD32 120 MHz 下 30 MHz 请求档（TX 30 MHz / RX 15 MHz）扫频 + 200× IDCODE + 64 KiB（`524,288 bits`）BYPASS PRBS **0 误码** | **可行，已保留为默认 `OFF` 的 CMake 可选项**（CH32/GD32 双端同步），待电平转换器上板后开启对比复测 |
 | **2. `JTAG_SPI_RX_CPHA1_HIGH_SPEED`**（SPI Mode 1 延迟采样） | 尝试在高速带读时切 `CPHA=1` 推迟半周期采样 MISO(TDO) | **T05 FAIL**：BYPASS PRBS `2022/4096`（≈50%）位错 | **不可行，已彻底移除**。标准 MCU SPI 切 `CPHA=1` 会同步将 MOSI(TDI) 推出沿移至 TCK 上升沿，直接与目标板上升沿采样 TDI 冲突（仅纯读 `0x28`/`0x20` 理论可行，不适用于双向 `0x39`） |
 | **3. 关闭 GD32 OUT 双缓冲**（尝试规避 DWC2 单口 FIFO 冲突） | 针对 GD32F350 1.25 KB 单口 DWC2 USBFS FIFO SRAM 并发读写冲突，在 `usbd_ftdi.c` 禁用 OUT 双缓冲 | T06 `0x39` 压测 0 错，但 `0x19` 写入吞吐由 `927 KiB/s` 降至 `492 KiB/s`（-47%），且无法解决 T08 JTAG↔DAP 跨接口 FIFO 冲突 | **暂不合入主线，已回退**；登记为 GD32 独立专项后续评估（如 FIFO 划分、按需降速或 EP1/EP5 仲裁） |
+
+
+#### 21.6.8 CH32V30x `SPI_HSCR.HSRXEN=1`（+0.5 tSCK 建立余量）实机验证、ILA 压测与 245 缓冲闭环（2026-12-28）
+- **机制与硅片适配（`51242d9`）**：
+  - 按 `CH32V303/305/307` 数据手册，`SPIx_HSCR.HSRXEN=1` 将主模式 MISO 建立时间需求从 `10 ns` 降至 `10 - 0.5*tSCK`（36 MHz 下多出约 `13.89 ns` 建立余量），保持时间由 `-4 ns` 变为 `0.5*tSCK - 4 ns`（仍留足余量）。
+  - 针对新旧版硅片 `SPIx_HSCR` 差异（新版 RM V2.4 下 `HSRXEN` 为 RW 且使能后 `BR[2:0]` 重映射为 `/2../9`；旧版硅片 `HSRXEN` 为 WO 且保持 `/2../256`），固件在 `spi1_init_hw()` 中通过运行时写读回探测 `HSCR`，自动匹配两代硅片分频表；在 `/4`（36/30 MHz）和 `/8`（18/15 MHz）档位默认启用 `HSRXEN=1`（CMake 选项 `JTAG_SPI_HSRXEN=ON`），`<= 9 MHz` 关闭。
+- **双板 ILA+VIO 长时间压测（`15cb0d9`）**：
+  - **Artix-7 (`19E80DA`, CH32V305 SPI3, `bench/a7_ila_vio` 4096-depth × 72-bit ILA)**：
+    - `HSRXEN=OFF` @ 30 MHz (36 MHz SPI3)：100/100 轮 PASS，409,600 样本 0 误码，`9,130 ms`（`91.3 ms/cap`）。
+    - `HSRXEN=ON` @ 30 MHz (36 MHz SPI3)：100/100 轮 PASS，409,600 样本 0 误码，`9,149 ms`（`91.5 ms/cap`）。
+    - `HSRXEN=ON` @ 15 MHz (18 MHz SPI3)：30/30 轮 PASS，122,880 样本 0 误码，`3,026 ms`（`100.9 ms/cap`）。
+  - **Zynq-7020 (`1549C1A`, CH32V307 SPI1, HelloFPGA-7020)**：
+    - 全量回归 6/6 PASS（36 MHz HW-BYPASS `0 / 262,144` bit 误码，`2500.4 KiB/s`）。
+    - `bench/zynq7020_ila_vio`（`CFGMCLK` ~65 MHz）@ 30 MHz (36 MHz SPI1)：20/20 轮 PASS，20,480 样本 0 误码，`36.6 ms/cap`。
+- **外部 36 MHz ILA 故障复现与 245 缓冲闭环**：
+  - 复现社区反馈的 `05_PL_ILA_TEST` 在 36 MHz 下“扫链/下载/XADC 正常，但 ILA 报 `WARNING: [Labtools 27-157] stopped. No data to upload`”现象，定位根因为该工程直接用板载 **50 MHz** 驱动 `ila_0`/`dbg_hub`，违反 Xilinx UG908 的 $f_{\text{dbg\_hub}} \ge 2.5 \times f_{\text{TCK}}$ 约束（50 MHz 仅支持 $\le 20\text{ MHz}$ TCK）。
+  - 在 `05_PL_ILA_TEST` 中加入 `MMCME2_BASE` 将 50 MHz 倍频至 **100 MHz** 后，36 MHz 下 **50/50 轮 PASS（51,200 样本 0 误码，25.9 ms/cap）**。
+  - 外部实板带 245 电平缓冲芯片配合 100 MHz `dbg_hub` + `HSRXEN=ON` 复测通过，确认无需启用读出降速（`JTAG_SPI_RX_HALF_SPEED` 保持默认 `OFF`）。
